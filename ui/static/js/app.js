@@ -154,7 +154,7 @@ const COLUMN_HELP = {
     // ---- Positions / Incomplete Lots / Watchlist ----
     underlying: {
         what: "The stock this row is about. Click the ticker to open it on TradingView.",
-        note: "A number badge means this symbol has open option contracts — click the row to expand them. Other badges: BUYBACK (a written option hit the buyback threshold), EXPIRES TODAY / EXPIRES · ITM (expiration day), ITM · 3d / NEAR · 3d (a written option is in the money or close to its strike, with days left), BELOW COST (a covered call's strike is under what the shares cost), EX-DIV (a written call in the money before an ex-dividend date — early assignment risk), ORDER / STAGED (a working order, or one staged in TWS but not yet transmitted). Hover any badge for the details.",
+        note: "A number badge means this symbol has open option contracts — click the row to expand them. Other badges: BUYBACK (a written option hit the buyback threshold), EXPIRES TODAY / EXPIRES · ITM (expiration day), ITM · 3d / NEAR · 3d (a written option is in the money or close to its strike, with days left), BELOW COST (a covered call's strike is under what the shares cost), EX-DIV (a written call in the money before an ex-dividend date — early assignment risk), EARNINGS (the company reports before a written option expires), ORDER / STAGED (a working order, or one staged in TWS but not yet transmitted). Hover any badge for the details.",
     },
     shares: {
         what: "Shares of the stock currently held. Negative means a short stock position.",
@@ -271,6 +271,31 @@ const COLUMN_HELP = {
         calc: "Time value left ÷ Strike × 365 ÷ days to expiry (at least 1). Time value = Mark minus any in-the-money amount, since that part isn't premium still to be earned. Compare it to the Yield of a fresh trade you'd open instead.",
     },
 
+    // ---- Expiration ladder ----
+    "ladder.expiry": {
+        what: "An expiration date that has written options on it.",
+    },
+    "ladder.puts": {
+        what: "Written put contracts expiring that day.",
+    },
+    "ladder.put_capital": {
+        what: "The cash it would take to buy the shares if every written put expiring that day were assigned.",
+        calc: "Strike × 100 × contracts, summed over that date's written puts. The bar and the % show this date's share of put capital across ALL dates; a date holding 40% or more is marked CROWDED.",
+    },
+    "ladder.calls": {
+        what: "Written call contracts expiring that day.",
+    },
+    "ladder.call_value": {
+        what: "What the shares behind those calls would be sold for if every one were assigned.",
+        calc: "Strike × 100 × contracts, summed over that date's written calls.",
+    },
+    "ladder.itm": {
+        what: "How many of that date's written contracts are in the money right now.",
+    },
+    "ladder.symbols": {
+        what: "The underlyings with written options expiring that day.",
+    },
+
     // ---- Tranches tab: open lots ----
     "tranche.opened": {
         what: "The date this lot of shares was acquired, plus badges for how it opened and how long it's been held.",
@@ -328,10 +353,6 @@ const COLUMN_HELP = {
         what: "The underlying the premium came from.",
         calc: "Every put and call premium event for that symbol, summed across the whole imported history.",
     },
-    "income.premium_symbol": {
-        what: "Net option premium collected on this symbol.",
-        calc: "Credits from selling puts and calls, minus what was paid to buy them back, net of commissions.",
-    },
     "income.week": {
         what: "An ISO week, labeled year-Wnn (weeks run Monday through Sunday).",
     },
@@ -371,6 +392,58 @@ const COLUMN_HELP = {
     "income.card_unrealized": {
         what: "Where all the still-open lots stand right now, premium included.",
         calc: "Summed over open tranches: (Current − Open Price) × Qty + Premium. Shows a dash when no current prices are available.",
+    },
+    "income.year_premium": {
+        what: "Net option premium collected in that year, by the date of each trade.",
+        calc: "Sales minus buybacks, net of commissions — the same arithmetic as the rest of this tab.",
+        note: "This is cash by trade date, not the taxable amount: for tax, premium on an assigned put adjusts the share basis instead. IBKR's 1099-B is the authority.",
+    },
+    "income.year_realized": {
+        what: "Profit or loss on share lots that were closed in that year.",
+        calc: "Sum of Realized P/L for lots closed in the year, which already includes the premium attributed to those lots.",
+        note: "Overlaps with the Premium column (a lot's premium is in both), so the two must not be added together.",
+    },
+    "income.year_lots": {
+        what: "How many share lots were closed in that year.",
+    },
+    "income.year_short": {
+        what: "The part of Realized P/L from lots held one year or less.",
+        calc: "Holding period = purchase date to sale date. More than 365 days is long-term.",
+    },
+    "income.year_long": {
+        what: "The part of Realized P/L from lots held more than one year.",
+    },
+    "income.year_unknown": {
+        what: "Realized P/L on lots bought before the imported trade history starts, so the app cannot tell how long they were held.",
+    },
+    "income.year_wash": {
+        what: "Lots closed that year that the app flagged as a possible wash sale.",
+        calc: "Sold below the purchase price, with the same ticker bought (or put to you) within 30 days before or after. See the Tranches tab for which lots.",
+        note: "A heads-up only. It does not check options as replacement shares or other accounts.",
+    },
+    "income.lb_premium": {
+        what: "Net option premium collected on this ticker across the whole imported history.",
+    },
+    "income.lb_stock_closed": {
+        what: "Profit or loss on this ticker's closed share lots, from the share prices alone.",
+        calc: "Realized P/L of closed lots minus the premium attributed to them, so premium isn't counted twice.",
+    },
+    "income.lb_stock_open": {
+        what: "Where the shares still held stand against what they cost, premium not included.",
+        calc: "(Current price − Open Price) × Qty over open lots. Not locked in — it moves with the stock.",
+    },
+    "income.lb_total": {
+        what: "What this ticker has actually paid, all in.",
+        calc: "Premium + Closed shares + Open shares.",
+    },
+    "income.lb_capital": {
+        what: "The average amount of money tied up in this ticker since the first trade in it.",
+        calc: "Dollar-days ÷ days since first trade. Dollar-days = each share lot's cost × days held, plus each written put's strike × 100 × days open.",
+    },
+    "income.lb_annualized": {
+        what: "Total as a yearly rate of return on the money that was tied up to earn it.",
+        calc: "Total ÷ dollar-days × 365.",
+        note: "A * means the ticker holds a lot bought before the imported history: its purchase date is unknown, so its capital isn't counted and this rate reads too high. Very short histories can also swing wildly.",
     },
     "income.outcome_expired": {
         what: "Written options that ran to expiration worthless — the wheel working exactly as intended.",
@@ -546,7 +619,8 @@ function applyPreferences() {
 // transitions), "actions" (explicit user-initiated feedback), "errors"
 function showToast(message, type = "info", duration = 3000, category = "actions") {
     const notif = getNotificationPrefs();
-    if (!notif.enabled || notif.categories[category] === false) return;
+    // "always" = failures Dad must see even with notifications turned off
+    if (category !== "always" && (!notif.enabled || notif.categories[category] === false)) return;
 
     const container = document.getElementById("toast-container");
     const toast = document.createElement("div");
@@ -678,6 +752,25 @@ function openShortcutsModal() {
 
 function closeShortcutsModal() {
     document.getElementById("shortcuts-modal").classList.remove("active");
+}
+
+function closeWhatsNewModal() {
+    document.getElementById("whatsnew-modal").classList.remove("active");
+}
+
+// Shown once, the first launch after an update (the backend clears it when read).
+async function showWhatsNew() {
+    try {
+        const data = await (await fetch("/api/whats-new")).json();
+        if (!data.releases || data.releases.length === 0) return;
+        document.getElementById("whatsnew-title").textContent = "Updated to v" + data.version + " — what’s new";
+        document.getElementById("whatsnew-body").innerHTML = data.releases.map(r =>
+            (data.releases.length > 1 ? '<h4>v' + escapeHtml(r.version) + '</h4>' : '') +
+            '<ul>' + r.notes.map(n => '<li>' + escapeHtml(n) + '</li>').join("") + '</ul>').join("");
+        document.getElementById("whatsnew-modal").classList.add("active");
+    } catch (e) {
+        log("Could not load what's new: " + e);
+    }
 }
 
 function openDiagnosticsModal() {
@@ -863,6 +956,28 @@ function renderDiagnostics(data) {
         '</div>';
 }
 
+// Quote cells so a comma inside a value can't shift every column after it.
+function csvCell(v) {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+// Every export goes through here. `name` is one of the backend's CSV_EXPORTS;
+// `rows` is an array of arrays. The backend writes the file (the app window
+// blocks browser downloads) into Downloads and opens the folder on it.
+async function saveCsv(name, rows) {
+    const csv = rows.map(r => r.map(csvCell).join(",")).join("\n") + "\n";
+    try {
+        const response = await fetch("/api/export/csv/" + name, {
+            method: "POST", headers: { "Content-Type": "text/csv" }, body: csv });
+        const result = await response.json();
+        if (!result.success) throw new Error(result.error || "unknown error");
+        showToast("Saved to " + escapeHtml(result.path), "success", 10000, "always");
+    } catch (err) {
+        showToast("Export failed: " + escapeHtml(err.message), "error", 0, "always");
+    }
+}
+
 function exportToCSV() {
     if (!cachedData) {
         showToast("No data to export", "error", 3000, "errors");
@@ -871,22 +986,17 @@ function exportToCSV() {
     // Exports whatever columns are currently visible/ordered on the
     // Positions table, so hiding/reordering columns there also reshapes CSVs.
     const cols = visibleColumnsForSection("positions");
-    let csv = cols.map(c => c.label).join(",") + "\n";
+    const rows = [cols.map(c => c.label)];
     cachedData.positions.forEach(row => {
         const { source } = getSourceInfo(row, "positions");
-        csv += cols.map(c => {
+        rows.push(cols.map(c => {
             if (c.key === "data_source") return SOURCE_LABELS[source] || source;
             const val = row[c.rowIndex.positions];
             if (c.key === "daily_change_pct" && typeof val === "number") return (val * 100).toFixed(2) + "%";
             return typeof val === "number" ? val.toFixed(2) : val;
-        }).join(",") + "\n";
+        }));
     });
-    const blob = new Blob([csv], { type: "text/csv" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "ttc_positions_" + new Date().toISOString().split("T")[0] + ".csv";
-    a.click();
-    showToast("Exported to CSV", "success");
+    saveCsv("positions", rows);
 }
 
 // Shared by every tab (tranches.js/income.js load after this file).
@@ -926,6 +1036,20 @@ function createSymbolLink(symbol) {
     a.innerHTML = symbol + ' <i class="fas fa-external-link-alt external-icon"></i>';
     return a;
 }
+
+// Ticker links are handed to the backend, which opens the real browser.
+// Left to the webview, a target="_blank" link behaves differently per
+// platform build; the href stays as a fallback if the request fails.
+document.addEventListener("click", (e) => {
+    const link = e.target.closest("a.symbol-link");
+    if (!link) return;
+    e.preventDefault();
+    fetch("/api/open-url", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: link.href }),
+    }).then(r => r.json()).then(r => { if (!r.success) throw new Error(r.error); })
+      .catch(() => window.open(link.href, "_blank"));
+});
 
 function getSourceInfo(row, section) {
     // Extract source and data_age from the row based on section type
@@ -1141,6 +1265,15 @@ function createTable(data, section) {
                     firstTd.appendChild(divBadge);
                 }
 
+                const earnings = opts.filter(o => o.earnings_date);
+                if (earnings.length > 0) {
+                    const earnBadge = document.createElement("span");
+                    earnBadge.className = "expiry-badge collapsed-hint near";
+                    earnBadge.textContent = "EARNINGS · " + shortDate(earnings[0].earnings_date);
+                    earnBadge.title = earnings.map(earningsDescription).join("\n");
+                    firstTd.appendChild(earnBadge);
+                }
+
                 const belowCost = opts.filter(o => o.basis_flag);
                 if (belowCost.length > 0) {
                     const costBadge = document.createElement("span");
@@ -1256,6 +1389,13 @@ function exdivDescription(o) {
         : head + "It's in the money, so early assignment is possible; time value left (" + ext + ") is more than the dividend, which makes it less likely.";
 }
 
+function earningsDescription(o) {
+    return contractLabel(o) + ": the company reports earnings " + shortDate(o.earnings_date) +
+        (o.earnings_estimate ? " (estimated date, not confirmed yet)" : "") +
+        ", before this option expires. Earnings can move the stock sharply either way." +
+        " Dates come from Yahoo — a missing badge does not prove there is no report.";
+}
+
 function orderContract(o) {
     if (o.sec_type !== "OPT") return o.symbol;
     return o.symbol + " $" + Number(o.strike || 0).toFixed(2) + " " + (o.right === "P" ? "put" : "call") + " " + (o.expiry || "");
@@ -1349,6 +1489,10 @@ function buildOptionDetailRow(symbol, opts, colspan) {
         if (o.exdiv_risk) {
             flags.push('<span class="expiry-badge ' + (o.exdiv_risk === "likely" ? "itm" : "near") + '" title="' +
                 escapeHtml(exdivDescription(o)) + '">EX-DIV ' + escapeHtml(shortDate(o.exdiv_date)) + '</span>');
+        }
+        if (o.earnings_date) {
+            flags.push('<span class="expiry-badge near" title="' + escapeHtml(earningsDescription(o)) +
+                '">EARNINGS ' + escapeHtml(shortDate(o.earnings_date)) + '</span>');
         }
         const working = o.working_orders || [];
         working.forEach(w => {
@@ -1685,6 +1829,137 @@ function expandExpiringThisWeek() {
     if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
+const RISK_LABELS = {
+    expiring_itm: ["EXPIRES · ITM", "itm"], itm: ["ITM", "itm"], near: ["NEAR STRIKE", "near"],
+    exdiv_likely: ["EX-DIV LIKELY", "itm"], exdiv_possible: ["EX-DIV", "near"],
+    below_cost: ["BELOW COST", "itm"], earnings: ["EARNINGS", "near"],
+};
+
+function goalRow(label, amount, goal) {
+    const pct = goal > 0 ? Math.min(100, Math.max(0, Math.round(100 * amount / goal))) : null;
+    return '<div class="brief-goal"><div class="row"><span>' + label + '</span><b class="' +
+        (amount >= 0 ? "positive" : "negative") + '">' + fmtMoney(amount, true, 0) + '</b></div>' +
+        (pct === null ? '' : '<div class="goal-bar"><div class="goal-bar-fill" style="width:' + pct + '%"></div></div>' +
+            '<div class="brief-muted">' + pct + '% of ' + fmtMoney(goal, false, 0) + ' goal</div>') + '</div>';
+}
+
+// The pre-market glance: everything here is also somewhere else in the app
+// (badges, cards, Income tab); this just puts it on one screen.
+function renderBrief(data) {
+    const el = document.getElementById("brief-content");
+    const brief = data.brief;
+    if (!brief) { el.innerHTML = '<div class="no-results">Not available on this refresh.</div>'; return; }
+    const hasOptions = data.portfolio && data.portfolio.has_options_data;
+    const needsIbkr = '<div class="brief-muted">Option positions only come from IBKR — shown once it’s connected.</div>';
+    const MAX = 6;
+
+    const week = (data.portfolio && data.portfolio.expiring_week) || { contracts: 0, itm: 0, at_risk: 0 };
+    let expiring = needsIbkr;
+    if (hasOptions) {
+        expiring = '<div class="brief-big' + (week.itm > 0 ? " negative" : "") + '">' + week.contracts +
+            ' contract' + (week.contracts === 1 ? "" : "s") + '</div><div class="brief-sub">' +
+            (week.contracts === 0 ? "Nothing expires by then."
+                : (week.itm > 0 ? week.itm + " in the money" : "all out of the money") +
+                  (week.at_risk > week.itm ? ", " + (week.at_risk - week.itm) + " near the strike" : "") +
+                  ' — <a class="brief-link" data-action="expiring">show them</a>') + '</div>';
+    }
+
+    let risks = needsIbkr;
+    if (hasOptions) {
+        risks = brief.risks.length === 0
+            ? '<div class="brief-sub">Nothing flagged on any written option.</div>'
+            : '<ul class="brief-list">' + brief.risks.slice(0, MAX).map(r =>
+                '<li class="clickable" data-symbol="' + escapeHtml(r.symbol) + '" title="Click to open this position"><b>' +
+                escapeHtml(r.symbol) + '</b> ' + escapeHtml(contractLabel(r)) + ' ' +
+                r.kinds.map(k => '<span class="expiry-badge ' + RISK_LABELS[k][1] + '">' + RISK_LABELS[k][0] +
+                    (k === "earnings" ? " " + escapeHtml(shortDate(r.earnings_date)) : "") +
+                    (k.startsWith("exdiv") ? " " + escapeHtml(shortDate(r.exdiv_date)) : "") + '</span>').join(" ") +
+                '<span class="muted">' + (r.dte === null || r.dte === undefined ? "" : (r.dte <= 0 ? "today" : r.dte + "d left")) + '</span></li>').join("") +
+              '</ul>' + (brief.risks.length > MAX ? '<div class="brief-more">+' + (brief.risks.length - MAX) + ' more — look for badges in Positions below.</div>' : '');
+    }
+
+    const dated = [
+        ...brief.exdiv.map(d => ({ ...d, text: "ex-dividend" + (d.amount ? " $" + Number(d.amount).toFixed(2) + "/sh" : "") })),
+        ...brief.earnings.map(d => ({ ...d, text: "earnings" + (d.estimate ? " (est.)" : "") })),
+    ].sort((a, b) => a.date.localeCompare(b.date) || a.symbol.localeCompare(b.symbol));
+    const upcoming = dated.length === 0
+        ? '<div class="brief-sub">No ex-dividend or earnings dates found in the next ' + brief.lookahead_days + ' days.</div>'
+        : '<ul class="brief-list">' + dated.slice(0, MAX + 2).map(d =>
+            '<li><b>' + escapeHtml(d.symbol) + '</b> ' + escapeHtml(d.text) + ' <span class="muted">' +
+            escapeHtml(shortDate(d.date)) + (d.days === 0 ? " · today" : " · " + d.days + "d") + '</span></li>').join("") + '</ul>' +
+          (dated.length > MAX + 2 ? '<div class="brief-more">+' + (dated.length - MAX - 2) + ' more</div>' : '');
+
+    const income = brief.income;
+    let premium, changes = "";
+    if (!income) {
+        premium = '<div class="brief-muted">Couldn’t read the trade history on this refresh.</div>';
+    } else if (!income.has_history) {
+        premium = '<div class="brief-muted">Needs your IBKR trade history — set it up in Settings.</div>';
+    } else {
+        premium = goalRow("This week", income.week, income.weekly_goal) + goalRow("This month", income.month, income.monthly_goal);
+        const items = income.changes.items;
+        changes = '<div class="brief-changes"><h3>Since ' + escapeHtml(shortDate(income.changes.since)) +
+            ' <span class="brief-muted" style="text-transform:none;letter-spacing:0">— from the trade history' +
+            (income.last_import ? ", last imported " + escapeHtml(income.last_import.replace("T", " ").slice(0, 16)) : "") +
+            '. Today’s own trades are in Today’s Activity below.</span></h3>' +
+            (items.length === 0 ? '<div class="brief-muted">No trades, assignments or expirations in the imported history for that period.</div>'
+                : '<table><tbody>' + items.slice(0, 12).map(i =>
+                    '<tr><td>' + escapeHtml(shortDate(i.date)) + '</td><td><b>' + escapeHtml(i.symbol) + '</b></td><td>' +
+                    (i.assignment ? '<span class="badge assignment">ASSIGNED</span> ' : '') + escapeHtml(i.label) +
+                    ' <span class="brief-muted">' + escapeHtml(Number(i.qty) + (i.kind === "OPEN" || i.kind === "CLOSE" || i.kind === "UNMATCHED_SELL" ? " sh " : "× ") + i.details) + '</span></td>' +
+                    '<td class="amount ' + (i.amount >= 0 ? "positive" : "negative") + '">' + fmtMoney(i.amount, true) + '</td></tr>').join("") +
+                  '</tbody></table>' + (items.length > 12 ? '<div class="brief-more">+' + (items.length - 12) + ' more</div>' : '')) + '</div>';
+    }
+
+    el.innerHTML = '<div class="brief-grid">' +
+        '<div class="brief-card"><h3>Expiring through ' + escapeHtml(shortDate(data.portfolio && data.portfolio.expiring_week_through)) + '</h3>' + expiring + '</div>' +
+        '<div class="brief-card"><h3>Needs a look</h3>' + risks + '</div>' +
+        '<div class="brief-card"><h3>Coming up</h3>' + upcoming + '</div>' +
+        '<div class="brief-card"><h3>Premium collected</h3>' + premium + '</div>' +
+        '</div>' + changes;
+    document.getElementById("brief-count").textContent = hasOptions ? brief.risks.length : "–";
+}
+
+function openPositionRow(symbol) {
+    if (document.getElementById("positions-section").classList.contains("collapsed")) toggleSection("positions");
+    setOptionRowExpanded(symbol, true);
+    const row = document.querySelector('#positions-table tr.has-options[data-symbol="' + CSS.escape(symbol) + '"]');
+    if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+// Capital coming due by expiration date. A rung holding 40%+ of all put
+// capital (when there is more than one rung) is marked as crowded.
+function renderLadder(data) {
+    const el = document.getElementById("ladder-table");
+    const countEl = document.getElementById("ladder-count");
+    if (!data.portfolio || !data.portfolio.has_options_data) {
+        el.innerHTML = '<div class="no-results">Option positions only come from IBKR — shown once it’s connected.</div>';
+        countEl.textContent = "–";
+        return;
+    }
+    const ladder = data.ladder || [];
+    countEl.textContent = ladder.length;
+    if (ladder.length === 0) { el.innerHTML = '<div class="no-results">No written options open.</div>'; return; }
+    el.innerHTML = '<table class="ladder-table"><thead><tr>' +
+        helpTh("Expires", "ladder.expiry") + helpTh("DTE", "opt.dte") + helpTh("Puts", "ladder.puts") +
+        helpTh("Put capital", "ladder.put_capital") + helpTh("Calls", "ladder.calls") +
+        helpTh("Call value", "ladder.call_value") + helpTh("ITM", "ladder.itm") + helpTh("Symbols", "ladder.symbols") +
+        '</tr></thead><tbody>' + ladder.map(r => {
+            const crowded = ladder.length > 1 && r.put_pct >= 40;
+            return '<tr' + (crowded ? ' class="crowded"' : '') + '>' +
+                '<td>' + escapeHtml(shortDate(r.expiry)) + '</td>' +
+                '<td>' + (r.dte === null || r.dte === undefined ? "—" : r.dte + "d") + '</td>' +
+                '<td>' + r.put_contracts + '</td>' +
+                '<td><span class="ladder-bar' + (crowded ? " crowded" : "") + '"><span style="width:' + Math.min(100, r.put_pct) + '%"></span></span>' +
+                    fmtMoney(r.put_capital, false, 0) + ' <span class="brief-muted">' + r.put_pct.toFixed(0) + '%</span>' +
+                    (crowded ? ' <span class="badge seeded" title="This one date holds ' + r.put_pct.toFixed(0) + '% of all the cash your written puts could call on">CROWDED</span>' : '') + '</td>' +
+                '<td>' + r.call_contracts + '</td>' +
+                '<td>' + (r.call_contracts ? fmtMoney(r.call_value, false, 0) : "—") + '</td>' +
+                '<td class="' + (r.itm_contracts > 0 ? "negative" : "") + '">' + r.itm_contracts + '</td>' +
+                '<td>' + escapeHtml(r.symbols.join(", ")) + '</td></tr>';
+        }).join("") + '</tbody></table>';
+}
+
 function updateSectionCounts(data) {
     document.getElementById("positions-count").textContent = data.positions.length;
     document.getElementById("incomplete-count").textContent = data.incomplete_lots.length;
@@ -1818,6 +2093,11 @@ async function updateTables() {
         updateSummaryStats(data);
         updatePortfolioCards(data.portfolio);
         renderActivity(data);
+        // Own try/catch: a problem drawing these must not be reported as a
+        // connection error or stop the assignment alerts below.
+        [renderBrief, renderLadder].forEach(render => {
+            try { render(data); } catch (e) { log("Could not draw " + render.name + ": " + e, "error"); }
+        });
         lastSuccessfulUpdate = Date.now();
         updateFreshnessBanner();
         updateMarketStatus();
@@ -1913,6 +2193,7 @@ document.addEventListener("keydown", (e) => {
         case "escape":
             closeShortcutsModal();
             closeDiagnosticsModal();
+            closeWhatsNewModal();
             break;
     }
 });
@@ -1979,6 +2260,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     document.getElementById("columnsResetBtn").addEventListener("click", resetColumnsToDefault);
     document.getElementById("statExpiringCard").addEventListener("click", expandExpiringThisWeek);
+    document.getElementById("brief-content").addEventListener("click", (e) => {
+        if (e.target.closest('[data-action="expiring"]')) { expandExpiringThisWeek(); return; }
+        const row = e.target.closest("li[data-symbol]");
+        if (row) openPositionRow(row.dataset.symbol);
+    });
+    document.getElementById("whatsnew-modal").addEventListener("click", (e) => {
+        if (e.target === document.getElementById("whatsnew-modal")) closeWhatsNewModal();
+    });
     document.getElementById("positions-table").addEventListener("click", (e) => {
         const btn = e.target.closest(".stage-btn");
         if (btn) { e.stopPropagation(); stageCloseOrder(btn); }
@@ -1995,12 +2284,14 @@ document.addEventListener("DOMContentLoaded", () => {
     
     setRefreshRate(parseInt(document.getElementById("refreshRate").value));
     
-    // Check for updates after a delay
-    setTimeout(checkForUpdates, 2000);
+    // Update checks are driven by the backend (web.py updater_background),
+    // which installs them itself or calls showUpdateNotification().
+    showWhatsNew();
 });
 
 // Update notification functions
 function showUpdateNotification(version, notes) {
+    if (document.getElementById("update-banner")) return;
     const banner = document.createElement("div");
     banner.id = "update-banner";
     banner.style.cssText = "position:fixed;top:0;left:0;right:0;background:linear-gradient(135deg,#3b82f6,#8b5cf6);color:white;padding:12px 20px;display:flex;align-items:center;justify-content:center;gap:16px;z-index:10001;font-family:var(--font-sans);box-shadow:0 4px 12px rgba(0,0,0,0.15);";
@@ -2030,18 +2321,19 @@ async function installUpdate() {
     }
 }
 
+// Manual check from Settings. The backend also checks on its own schedule.
 async function checkForUpdates() {
     try {
-        log("Checking for updates...");
         const response = await fetch("/api/update/check");
         const result = await response.json();
         if (result.available) {
-            log("Update available: " + result.latest_version);
             showUpdateNotification(result.latest_version, result.release_notes || "");
+        } else if (result.error) {
+            showToast(escapeHtml(result.message || "Couldn’t check for updates."), "error", 5000, "always");
         } else {
-            log("No updates available");
+            showToast("You’re on the latest version (v" + escapeHtml(result.current_version) + ").", "success", 4000, "always");
         }
     } catch (error) {
-        log("Could not check for updates: " + error);
+        showToast("Couldn’t check for updates: " + escapeHtml(error.message), "error", 5000, "always");
     }
 }

@@ -12,7 +12,7 @@ A desktop application for monitoring your Interactive Brokers positions with rea
 - 🌙 **Dark/Light mode** - Toggle with `D` key
 - 🔍 **Quick search** - Filter symbols with `/` key
 - 📈 **Market status** - Shows if market is open with countdown
-- 🔔 **Auto-updates** - Get notified when new versions are available
+- 🔔 **Auto-updates** - New versions install themselves (checksum-verified); can be switched to ask-first in Settings
 - ⌨️ **Keyboard shortcuts** - `R` refresh, `E` export CSV, `?` help
 
 ---
@@ -316,11 +316,23 @@ You can watch the progress in the **Actions** tab on GitHub.
 
 ### Step 4: Users Get the Update
 
-Next time your dad opens the app on Windows:
-1. He'll see a banner: "Update Available! Version 2.1.0 is ready."
-2. He clicks "Update Now"
-3. App downloads and installs automatically
-4. App restarts with new version
+The Windows app checks GitHub a few seconds after it starts and every 4 hours
+while it is open. When a newer release exists it downloads it, verifies its
+SHA-256 against `SHA256SUMS.txt`, and restarts into it with no click needed
+(one-minute warning if the app is already in use). On first launch after the
+update a "What's new" window shows the notes from `ttc_app/whats_new.py` —
+add an entry there for every release he would notice.
+
+Guard rails: an unverifiable release is never installed, and a version that
+fails to apply is tried once, then left to the manual "Update Now" banner for
+24 hours instead of restart-looping. "Install updates automatically" in
+Settings turns the whole thing off. A release that crashes before the update
+check runs can only be fixed with `deploy_to_dad.sh`.
+
+Brandon can see how it went without asking: the app writes `health.json`
+(version, last update check/attempt, last IBKR connect, recent errors) into the
+Dropbox-synced app folder, alongside `reports/` (Dad's "Report a problem"
+notes with logs) and `backups/` (daily zipped DB, Flex token removed).
 
 ---
 

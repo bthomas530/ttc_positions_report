@@ -24,7 +24,8 @@ between them is load-bearing, not incidental:
 - **`APP_DIR`** — wherever the exe currently lives. In production this is a
   Dropbox-synced folder on Dad's PC (see "Deployment" below). Only small,
   conflict-tolerant files belong here: logs, `version.json`, legacy JSON
-  mirrors. `APP_DIR = os.path.dirname(sys.executable)` when frozen — the
+  mirrors, `health.json`, `reports/`, and `backups/` (closed daily zips of a
+  DB *snapshot* — never the live DB). `APP_DIR = os.path.dirname(sys.executable)` when frozen — the
   self-updater overwrites the exe **in place** at whatever this path is
   (`app_update.py`), so shortcuts survive updates only if the filename never
   changes across releases (see below).
@@ -66,7 +67,10 @@ next release. Don't.
 | `db.py` | SQLite schema + accessors. Tranches/tranche_events are fully rebuilt from `trades` on every read (`replace_tranches`), never incrementally patched. |
 | `flex_client.py` | IBKR Flex Web Service trade-history import (daily auto + manual). |
 | `price_sources.py` | Yahoo → Cboe → cached-DB fallback chain when IBKR is unavailable. Stooq was tried and is dead (JS proof-of-work wall) — don't re-add it. Never strip exchange suffixes from symbols (e.g. `WBD.TEN` ≠ `WBD`). |
-| `app_update.py` | Self-update: check → download → SHA-256 verify → in-place swap. Fails closed if a release has no `SHA256SUMS.txt`. |
+| `app_update.py` | Self-update: check → download → SHA-256 verify → in-place swap. Fails closed if a release has no `SHA256SUMS.txt`. Since v2.8.0 updates install with no click (`should_auto_install` + `web.check_and_apply_update`); the loop is driven by the **backend**, not the page, so a release with a broken UI can still be replaced remotely — keep it that way. |
+| `insights.py` | Pure, read-only views over data the app already has: expiration ladder, "what changed", year summary, wash-sale flags, ticker leaderboard. Owns the one definition of "premium collected" (`premium_events`) that `tranches.income_summary` also uses. |
+| `support.py` | Remote-support files written into `APP_DIR` (so they sync to Brandon via Dropbox): `health.json`, `reports/`, plus open/reveal-folder helpers. Anything copied into `APP_DIR` from the DB must go through `Database.snapshot_to()`, which strips the Flex token. |
+| `whats_new.py` | Per-version release notes in Dad's words, shown once after an update. Add an entry with every release he would notice. |
 | `config.py` | The three-directory split above; `APP_VERSION` is the **single** source of truth for version (UI, updater, and CI all read it — never hardcode a version string anywhere else). |
 
 ## Conventions worth following (learned the hard way this project)
@@ -101,6 +105,14 @@ vX.Y.Z`, `git push origin main --tags` — the tag push triggers
 release). See README's "Creating Updates" section for the full walkthrough.
 No branch protection on `main`; direct pushes for tagged releases are the
 norm here, not an exception.
+
+**The page can't save files or open windows on its own.** pywebview blocks
+browser downloads (`<a download>` silently does nothing — this is how Dad's
+"export" lost his file) and treats new-window links inconsistently. Anything
+that writes a file or opens something outside the app goes through a backend
+route (`/api/export/csv/<name>` via `saveCsv()`, `/api/open-url`,
+`/api/open-folder`), each allowlisted and requiring a JSON/CSV content type so
+another web page can't trigger it.
 
 **Run the test suite before any commit** (`python -m pytest -q`, currently
 fast — well under a second). For anything UI-visible, also actually drive it

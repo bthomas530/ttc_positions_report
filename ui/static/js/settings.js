@@ -20,6 +20,7 @@ async function loadSettings() {
         document.getElementById("assignmentWarnDte").value = data.assignment_warn_dte;
         document.getElementById("weeklyGoal").value = data.weekly_premium_goal || 0;
         document.getElementById("monthlyGoal").value = data.monthly_premium_goal || 0;
+        document.getElementById("autoUpdate").checked = data.auto_update !== false;
 
         const info = document.getElementById("dataInfo");
         const last = data.last_import;
@@ -118,12 +119,37 @@ async function exportData() {
         const response = await fetch("/api/export", { method: "POST" });
         const result = await response.json();
         if (result.success) {
-            showToast("Exported " + result.files.length + " files to the export folder", "success", 5000);
+            showToast("Exported " + result.files.length + " files to " + escapeHtml(result.directory), "success", 10000);
         } else {
             showToast("Export failed: " + (result.error || ""), "error");
         }
     } catch (err) {
         showToast("Export failed: " + err.message, "error");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function postJson(url, body) {
+    const response = await fetch(url, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const result = await response.json();
+    if (!result.success) throw new Error(result.error || "failed");
+    return result;
+}
+
+async function sendReport() {
+    const box = document.getElementById("reportNote");
+    const btn = document.getElementById("sendReportBtn");
+    btn.disabled = true;
+    try {
+        // What was on screen, so Brandon sees the numbers the note is about.
+        const result = await postJson("/api/report", { note: box.value, ui_state: {
+            tab: document.querySelector(".tab-panel.active")?.id, data: cachedData, prefs: loadPreferences() } });
+        box.value = "";
+        showToast("Report saved to " + escapeHtml(result.path) + ". It will sync to Brandon through Dropbox.", "success", 10000, "always");
+    } catch (err) {
+        showToast("Could not save the report: " + escapeHtml(err.message), "error", 0, "always");
     } finally {
         btn.disabled = false;
     }
@@ -187,4 +213,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     document.getElementById("importNowBtn").addEventListener("click", startImport);
     document.getElementById("exportDataBtn").addEventListener("click", exportData);
+    document.getElementById("sendReportBtn").addEventListener("click", sendReport);
+    document.getElementById("checkUpdateBtn").addEventListener("click", checkForUpdates);
+    document.getElementById("autoUpdate").addEventListener("change", (e) => {
+        saveSettings({ auto_update: e.target.checked },
+            e.target.checked ? "Updates will install automatically" : "You’ll be asked before each update");
+    });
+    document.querySelectorAll(".open-folder-btn").forEach(btn => btn.addEventListener("click", () => {
+        postJson("/api/open-folder", { which: btn.dataset.folder })
+            .catch(err => showToast("Could not open the folder: " + escapeHtml(err.message), "error", 5000, "always"));
+    }));
 });

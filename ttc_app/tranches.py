@@ -22,6 +22,8 @@ import logging
 
 from datetime import datetime
 
+from ttc_app.insights import month_label, premium_events, week_label
+
 logger = logging.getLogger(__name__)
 
 LOT_SIZE = 100
@@ -493,7 +495,7 @@ def _seed_unexplained(engine, current_positions):
 
 #: which event_type values represent each way a sold option can resolve --
 #: used for the Income tab's outcome breakdown (expired worthless vs bought
-#: back early vs assigned). Not the same set as premium_types below: this is
+#: back early vs assigned). Not the same set as insights.PREMIUM_EVENT_TYPES: this is
 #: about *how* a position resolved, not how much cash it moved.
 OUTCOME_EVENT_TYPES = {
     'expired': {'PUT_EXPIRED', 'CALL_EXPIRED'},
@@ -502,43 +504,27 @@ OUTCOME_EVENT_TYPES = {
 }
 
 
-def income_summary(events, closed_tranches, weekly_goal=0, monthly_goal=0):
+def income_summary(events, closed_tranches, weekly_goal=0, monthly_goal=0, today=None):
     """Aggregate premium income by ISO week/month/symbol, an outcome
     breakdown (expired/bought-back/assigned), goal-streaks, and assignment
     history. Realized stock P/L comes from closed tranches (which already
     include attributed premium — reported separately so the two aren't
     double-counted in the UI)."""
-    premium_types = {'PUT_SOLD', 'PUT_CLOSED', 'CALL_SOLD', 'CALL_CLOSED',
-                     'PUT_ASSIGNED'}
+    today = today or datetime.now()  # a date or datetime
     weekly = {}
     monthly = {}
     by_symbol = {}
     outcomes = {k: {'count': 0, 'amount': 0.0} for k in OUTCOME_EVENT_TYPES}
 
     for event in events:
-        event_type = event['event_type']
-        amount = event['amount'] or 0
-
         for outcome, types in OUTCOME_EVENT_TYPES.items():
-            if event_type in types:
+            if event['event_type'] in types:
                 outcomes[outcome]['count'] += 1
-                outcomes[outcome]['amount'] += amount
+                outcomes[outcome]['amount'] += event['amount'] or 0
 
-        if event_type not in premium_types or not event.get('ts'):
-            continue
-        # PUT_ASSIGNED re-attributes premium already counted at PUT_SOLD
-        if event_type == 'PUT_ASSIGNED':
-            continue
-        try:
-            when = datetime.fromisoformat(event['ts'])
-        except ValueError:
-            continue
-        iso = when.isocalendar()
-        week_label = f'{iso[0]}-W{iso[1]:02d}'
-        month_label = when.strftime('%Y-%m')
-        weekly[week_label] = weekly.get(week_label, 0) + amount
-        monthly[month_label] = monthly.get(month_label, 0) + amount
-        symbol = event.get('symbol')
+    for when, symbol, amount in premium_events(events):
+        weekly[week_label(when)] = weekly.get(week_label(when), 0) + amount
+        monthly[month_label(when)] = monthly.get(month_label(when), 0) + amount
         if symbol:
             by_symbol[symbol] = by_symbol.get(symbol, 0) + amount
 
@@ -574,6 +560,10 @@ def income_summary(events, closed_tranches, weekly_goal=0, monthly_goal=0):
         'by_symbol': [{'symbol': s, 'premium': round(v, 2)}
                       for s, v in sorted(by_symbol.items(), key=lambda kv: -kv[1])],
         'outcomes': outcomes,
+        # Looked up by today's own label: the newest row in the lists above is
+        # the last period WITH trades, which is not always the current one.
+        'this_week': round(weekly.get(week_label(today), 0), 2),
+        'this_month': round(monthly.get(month_label(today), 0), 2),
         'weekly_streak': streak(weekly_sorted, weekly_goal),
         'monthly_streak': streak(monthly_sorted, monthly_goal),
     }

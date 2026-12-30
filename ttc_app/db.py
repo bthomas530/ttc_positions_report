@@ -11,9 +11,9 @@ import csv
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import threading
+import zipfile
 
 from datetime import datetime, timedelta
 
@@ -500,14 +500,58 @@ class Database:
 
     # ---------- export (for remote support via the Dropbox folder) ----------
 
+    def snapshot_to(self, dest_path):
+        """Write a consistent copy of the live database to dest_path.
+
+        Uses SQLite's backup API (a plain file copy of a WAL database can
+        miss pages still in the -wal file). The Flex token is removed from
+        the copy: snapshots land in the Dropbox-synced app folder, and
+        Settings promises the token never leaves this computer."""
+        if os.path.exists(dest_path):
+            os.remove(dest_path)
+        dest = sqlite3.connect(dest_path)
+        try:
+            with self._lock:
+                self._conn.backup(dest)
+            dest.execute("DELETE FROM settings WHERE key = 'flex_token'")
+            dest.commit()
+            dest.execute('VACUUM')  # so the deleted token isn't left in free pages
+        finally:
+            dest.close()
+        return dest_path
+
+    def backup_zip(self, backup_dir, keep=14, now=None):
+        """One zipped snapshot per day in backup_dir, pruned to the newest
+        `keep`. Returns the zip path, or None if today's already exists.
+
+        A closed zip is safe for Dropbox to sync; the live database (with
+        its WAL file) is not, which is why it lives in DATA_DIR."""
+        now = now or datetime.now()
+        os.makedirs(backup_dir, exist_ok=True)
+        zip_path = os.path.join(backup_dir, f'ttc_db_{now:%Y-%m-%d}.zip')
+        if os.path.exists(zip_path):
+            return None
+        tmp_db = os.path.join(os.path.dirname(self.path), 'backup_tmp.db')
+        try:
+            self.snapshot_to(tmp_db)
+            with zipfile.ZipFile(zip_path + '.part', 'w', zipfile.ZIP_DEFLATED) as z:
+                z.write(tmp_db, 'ttc.db')
+            os.replace(zip_path + '.part', zip_path)
+        finally:
+            for leftover in (tmp_db, zip_path + '.part'):
+                if os.path.exists(leftover):
+                    os.remove(leftover)
+        backups = sorted(f for f in os.listdir(backup_dir)
+                         if f.startswith('ttc_db_') and f.endswith('.zip'))
+        for old in backups[:-keep]:
+            os.remove(os.path.join(backup_dir, old))
+        return zip_path
+
     def export_to(self, export_dir):
         """Copy the DB and CSV dumps of trades/tranches into export_dir."""
         os.makedirs(export_dir, exist_ok=True)
         stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        with self._lock:
-            self._conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        db_copy = os.path.join(export_dir, f'ttc_{stamp}.db')
-        shutil.copy2(self.path, db_copy)
+        db_copy = self.snapshot_to(os.path.join(export_dir, f'ttc_{stamp}.db'))
 
         written = [db_copy]
         for table in ('trades', 'tranches', 'tranche_events'):

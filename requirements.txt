@@ -1,7 +1,10 @@
 # TTC Positions Report - Dependencies
 
 # IBKR connection
-ib_async>=1.0.3
+# Pinned to the version the released app is proven against a live TWS.
+# The build installs whatever this allows, and updates now install themselves,
+# so an untested major version (3.x exists) must not ride along by accident.
+ib_async==2.1.0
 
 # Web framework
 Flask>=2.0.1

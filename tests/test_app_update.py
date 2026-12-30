@@ -150,3 +150,29 @@ class TestPostUpdateState:
         message = app_update.check_post_update_state(str(tmp_path))
         assert 'could not replace' in message
         assert not marker.exists()
+
+
+class TestShouldAutoInstall:
+    INFO = {'available': True, 'latest_version': '2.9.0',
+            'asset_name': app_update.STABLE_WINDOWS_ASSET,
+            'download_url': 'https://x/app.exe', 'checksums_url': 'https://x/SHA256SUMS.txt'}
+
+    def test_installs_when_enabled_and_verifiable(self):
+        assert app_update.should_auto_install(self.INFO, True, None)
+
+    def test_respects_the_off_switch_and_no_update(self):
+        assert not app_update.should_auto_install(self.INFO, False, None)
+        assert not app_update.should_auto_install({'available': False}, True, None)
+
+    def test_never_installs_an_unverifiable_release(self):
+        assert not app_update.should_auto_install({**self.INFO, 'checksums_url': None}, True, None)
+        assert not app_update.should_auto_install({**self.INFO, 'asset_name': 'other_setup.exe'}, True, None)
+
+    def test_same_version_is_not_retried_for_a_day(self):
+        from datetime import datetime
+        now = datetime(2026, 6, 2, 12, 0)
+        tried = {'version': '2.9.0', 'ts': '2026-06-02T09:00:00'}
+        assert not app_update.should_auto_install(self.INFO, True, tried, now)
+        assert app_update.should_auto_install(self.INFO, True, {**tried, 'ts': '2026-06-01T09:00:00'}, now)
+        assert app_update.should_auto_install(self.INFO, True, {**tried, 'version': '2.8.5'}, now)
+        assert app_update.should_auto_install(self.INFO, True, {'version': '2.9.0', 'ts': 'garbage'}, now)

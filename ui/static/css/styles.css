@@ -165,3 +165,46 @@ th.sortable .th-help{cursor:pointer}
    the ticker instead of being clipped by the column width. */
 #positions-table tr.has-options>td:first-child{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.9}
 #positions-table tr.has-options>td:first-child .collapsed-hint{display:inline-block;margin:0 4px 0 2px;line-height:1.4}
+
+/* ============ v2.8.0: morning brief, ladder, year summary, support ============ */
+.brief-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;padding:14px 20px}
+.brief-card{background:var(--bg-tertiary);border-radius:var(--radius-md);padding:12px 14px;min-width:0}
+.brief-card h3{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted);font-weight:600;margin-bottom:8px}
+.brief-big{font-size:1.25rem;font-weight:700;font-family:var(--font-mono)}
+.brief-sub{font-size:12px;color:var(--text-secondary);margin-top:2px}
+.brief-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px}
+.brief-list li{font-size:12.5px;line-height:1.5;display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.brief-list li.clickable{cursor:pointer}
+.brief-list li.clickable:hover b{color:var(--accent-primary)}
+.brief-list .muted,.brief-muted{color:var(--text-muted);font-size:12px}
+.brief-more{font-size:12px;color:var(--text-muted);margin-top:4px}
+.brief-goal{margin-bottom:10px}
+.brief-goal:last-child{margin-bottom:0}
+.brief-goal .row{display:flex;justify-content:space-between;font-size:12.5px;gap:8px}
+.brief-goal .row b{font-family:var(--font-mono)}
+.brief-goal .goal-bar{margin-top:5px}
+.brief-changes{border-top:1px solid var(--border-light);padding:12px 20px 14px}
+.brief-changes h3{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted);font-weight:600;margin-bottom:8px}
+.brief-changes table{width:100%;border-collapse:collapse}
+.brief-changes td{font-size:12.5px;padding:4px 10px 4px 0;border:none;background:none}
+.brief-changes td.amount{font-family:var(--font-mono);text-align:right;white-space:nowrap}
+.ladder-table td,.ladder-table th{font-size:13px}
+.ladder-bar{display:inline-block;width:110px;height:8px;background:var(--bg-tertiary);border-radius:6px;overflow:hidden;vertical-align:middle;margin-right:8px}
+.ladder-bar span{display:block;height:100%;background:var(--accent-primary);border-radius:6px}
+.ladder-bar.crowded span{background:var(--warning)}
+.ladder-table tr.crowded td{background:var(--warning-bg)}
+.badge.wash{background:var(--warning-bg);color:var(--warning);border:1px solid var(--warning);cursor:help}
+.year-toolbar{display:flex;align-items:center;gap:12px;padding:12px 20px 4px;flex-wrap:wrap;font-size:13px;color:var(--text-secondary)}
+.year-toolbar select{padding:6px 10px;background:var(--bg-tertiary);border:1px solid var(--border-color);border-radius:var(--radius-md);color:var(--text-primary);font-family:var(--font-mono);font-size:13px}
+.year-note{padding:4px 20px 14px;font-size:12px;color:var(--text-muted);line-height:1.5}
+tr.total-row td{font-weight:700;border-top:2px solid var(--border-color)}
+.form-row textarea{padding:10px 12px;background:var(--bg-tertiary);border:1px solid var(--border-color);border-radius:var(--radius-md);font-size:14px;color:var(--text-primary);font-family:var(--font-sans);max-width:640px;resize:vertical}
+.form-row textarea:focus{outline:0;border-color:var(--accent-primary);box-shadow:0 0 0 3px rgba(59,130,246,.15)}
+.folder-actions{flex-wrap:wrap;margin-top:14px;margin-bottom:6px}
+.whatsnew-modal-content{min-width:440px;max-width:620px}
+.whatsnew-body{max-height:60vh;overflow-y:auto;font-size:13.5px;line-height:1.6;color:var(--text-secondary)}
+.whatsnew-body h4{color:var(--text-primary);margin:6px 0}
+.whatsnew-body ul{margin:0 0 10px 20px}
+.whatsnew-body li{margin-bottom:6px}
+.brief-changes td{text-align:left}
+.brief-link{color:var(--accent-primary);cursor:pointer;text-decoration:underline}

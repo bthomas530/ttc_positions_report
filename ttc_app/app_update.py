@@ -18,6 +18,8 @@ import tempfile
 import urllib.error
 import urllib.request
 
+from datetime import datetime
+
 logger = logging.getLogger(__name__)
 
 # Use certifi's CA bundle when available (macOS dev setups often lack system
@@ -129,6 +131,50 @@ def check_for_updates(app_version, user_agent):
     except Exception as e:
         logger.warning(f'Could not check for updates: {e}')
         return {'available': False, 'error': 'unknown', 'message': str(e)}
+
+
+AUTO_RETRY_HOURS = 24
+
+
+def should_auto_install(update_info, enabled, last_attempt, now=None):
+    """Install this update without asking?
+
+    Yes when auto-update is on and the release can actually be verified --
+    unless this same version was already tried in the last 24 hours. Without
+    that guard a release that fails to apply would relaunch, try again and
+    loop forever; after one failed try it falls back to the manual banner."""
+    if not enabled or not update_info.get('available'):
+        return False
+    if not update_info.get('download_url') or not update_info.get('checksums_url'):
+        return False
+    # Only the one known exe may install unattended; select_asset()'s looser
+    # fallbacks (any .exe in the release) still need a human click.
+    if update_info.get('asset_name') != STABLE_WINDOWS_ASSET:
+        return False
+    if last_attempt and last_attempt.get('version') == update_info.get('latest_version'):
+        try:
+            age = (now or datetime.now()) - datetime.fromisoformat(last_attempt['ts'])
+            if age.total_seconds() < AUTO_RETRY_HOURS * 3600:
+                return False
+        except (KeyError, TypeError, ValueError):
+            pass
+    return True
+
+
+def fetch_verified_update(update_info, user_agent):
+    """Download the update and check its SHA-256. Returns the file path, or
+    None (with the bad download removed) if either step fails."""
+    path = download_update(update_info['download_url'], update_info['asset_name'], user_agent)
+    if not path:
+        return None
+    if not verify_download(path, update_info['asset_name'],
+                           update_info.get('checksums_url'), user_agent):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+    return path
 
 
 def parse_checksums(text):

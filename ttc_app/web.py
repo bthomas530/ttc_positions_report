@@ -10,8 +10,10 @@ import math
 import os
 import platform
 import secrets
+import sys
 import threading
 import time
+import webbrowser
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -19,12 +21,15 @@ from types import SimpleNamespace
 import pytz
 from flask import Flask, jsonify, render_template, request
 
-from ttc_app import app_update, flex_client
+from ttc_app import app_update, flex_client, insights, support
 from ttc_app.config import (
     APP_DIR, APP_NAME, APP_VERSION, STATIC_DIR, TEMPLATE_DIR, USER_AGENT,
 )
+from ttc_app.support import open_folder, reveal_in_file_manager
 from ttc_app.ibkr_manager import IBKRUnavailableError, probe_ib_ports
-from ttc_app.price_sources import fetch_cboe_prices, fetch_yahoo_prices, is_cusip
+from ttc_app.price_sources import (
+    fetch_cboe_prices, fetch_yahoo_earnings, fetch_yahoo_prices, is_cusip,
+)
 from ttc_app.greeks import MIN_VOL, bs_greeks, implied_vol, years_to_expiry
 from ttc_app.tranches import income_summary, option_open_dates, rebuild_tranches
 
@@ -38,6 +43,11 @@ DEFAULT_ASSIGNMENT_WARN_DTE = 7
 # No stock price tick from IBKR for this long while the market is open =
 # prices on screen are frozen (farm disconnect etc.), even if "connected".
 STALE_TICK_SECONDS = 120
+# How far ahead the Morning Brief looks for ex-dividend and earnings dates.
+BRIEF_LOOKAHEAD_DAYS = 14
+UPDATE_CHECK_HOURS = 4
+EARNINGS_REFRESH_HOURS = 12
+MAINTENANCE_INTERVAL_SECONDS = 900
 
 # Shared runtime state, populated by main.py
 state = SimpleNamespace(
@@ -45,6 +55,9 @@ state = SimpleNamespace(
     ibkr=None,             # ttc_app.ibkr_manager.IBKRManager
     webview_window=None,
     pending_update=None,
+    last_update_check=None,  # {'ts', 'available', 'latest_version', 'error'} for health.json
+    whats_new=None,          # release notes to show once after an update
+    started_ts=datetime.now().isoformat(timespec='seconds'),
     startup_messages=[],   # (message, kind) toasts queued before the window exists
     flex_import={'running': False, 'started_ts': None, 'result': None},
     cleanup=lambda: None,
@@ -361,7 +374,7 @@ def _safe_lookup(label, fn, default):
     try:
         return fn()
     except Exception as e:
-        logger.warning(f'Option {label} lookup failed: {e}')
+        logger.warning(f'{label} lookup failed: {e}')
         return default
 
 
@@ -391,7 +404,23 @@ def option_context(options, stock_positions):
                       for p in stock_positions if safe_number(p.get('shares')) > 0},
         'dividends': {},
         'orders_by_conid': {},
+        'earnings': earnings_dates(),
+        'today': market_today(),
     }
+
+
+def market_today():
+    """Today's date on the exchange's clock (New York). Every "this week /
+    this month / since yesterday" figure uses this one clock, so the brief
+    and the Income tab can never disagree near midnight."""
+    return datetime.now(pytz.timezone('America/New_York')).date()
+
+
+def earnings_dates():
+    """{symbol: {'date', 'estimate'}} as last fetched by the maintenance
+    thread. Read from the DB so a refresh never waits on the network."""
+    stored = _safe_lookup('earnings', lambda: state.db.get_setting('earnings_dates'), None)
+    return (stored or {}).get('dates') or {}
 
 
 def covered_call_basis_flag(strike, lots, avg_cost):
@@ -519,6 +548,11 @@ def build_option_row(opt, und_price, ctx):
     exdiv = exdiv_assignment_risk(
         short, right, und_price, strike, mark, expiry, ctx['dividends'].get(symbol))
 
+    # Earnings inside the life of a written option: the move it can cause is
+    # the risk the premium was paid for. Unconfirmed dates are still flagged.
+    earnings = ctx['earnings'].get(symbol) if short else None
+    earnings_date = insights.earnings_before_expiry(earnings, expiry, ctx['today'])
+
     basis_flag, basis_ref = None, None
     if short and right == 'C':
         basis_flag, basis_ref = covered_call_basis_flag(
@@ -559,6 +593,8 @@ def build_option_row(opt, und_price, ctx):
         'exdiv_date': exdiv['date'],
         'exdiv_amount': exdiv['amount'],
         'extrinsic': exdiv['extrinsic'],
+        'earnings_date': earnings_date,
+        'earnings_estimate': bool(earnings_date and earnings.get('estimate')),
         'working_orders': ctx['orders_by_conid'].get(conid, []),
         'open_date': open_ts[:10] if open_ts else None,
         'open_date_source': open_source,
@@ -674,6 +710,82 @@ def portfolio_summary(options_by_symbol, account, has_options_data=True, today=N
     }
 
 
+def brief_risks(options_by_symbol):
+    """Every written option carrying a warning flag, worst first, for the
+    Morning Brief. Built from the same per-row flags the badges use, so the
+    brief can never disagree with the table."""
+    severity = {'expiring_itm': 0, 'itm': 1, 'exdiv_likely': 2, 'below_cost': 3,
+                'near': 4, 'exdiv_possible': 5, 'earnings': 6}
+    risks = []
+    for symbol, rows in options_by_symbol.items():
+        for r in rows:
+            if (r.get('position') or 0) >= 0:
+                continue
+            kinds = []
+            if r.get('expiring') and r.get('itm'):
+                kinds.append('expiring_itm')
+            elif r.get('assignment_risk'):
+                kinds.append(r['assignment_risk'])
+            if r.get('exdiv_risk'):
+                kinds.append('exdiv_' + r['exdiv_risk'])
+            if r.get('basis_flag') == 'loss':
+                kinds.append('below_cost')
+            if r.get('earnings_date'):
+                kinds.append('earnings')
+            if not kinds:
+                continue
+            kinds.sort(key=lambda k: severity[k])
+            risks.append({
+                'symbol': symbol, 'right': r.get('right'), 'strike': r.get('strike'),
+                'expiry': r.get('expiry'), 'dte': r.get('dte'),
+                'position': r.get('position'), 'kinds': kinds,
+                'cushion_pct': r.get('cushion_pct'),
+                'exdiv_date': r.get('exdiv_date'),
+                'earnings_date': r.get('earnings_date'),
+                'earnings_estimate': r.get('earnings_estimate'),
+            })
+    risks.sort(key=lambda r: (severity[r['kinds'][0]],
+                              r['dte'] if r['dte'] is not None else 9999, r['symbol']))
+    return risks
+
+
+def build_brief(options_by_symbol, held_symbols, market_data, today):
+    """The Morning Brief: one glanceable block for the pre-market check."""
+    dividends = {s: {'date': md['dividend'].get('next_date'),
+                     'amount': md['dividend'].get('next_amount')}
+                 for s, md in market_data.items() if md.get('dividend')}
+    symbols = sorted(set(held_symbols) | set(options_by_symbol))
+
+    def income():
+        events = state.db.get_events()
+        week = month = 0.0
+        for when, _, amount in insights.premium_events(events):
+            if insights.week_label(when) == insights.week_label(today):
+                week += amount
+            if insights.month_label(when) == insights.month_label(today):
+                month += amount
+        last = state.db.last_flex_import() or {}
+        return {
+            'week': round(week, 2), 'month': round(month, 2),
+            'weekly_goal': safe_number(state.db.get_setting('weekly_premium_goal', 0)),
+            'monthly_goal': safe_number(state.db.get_setting('monthly_premium_goal', 0)),
+            'changes': insights.recent_changes(events, today),
+            'last_import': last.get('requested_ts') if last.get('status') == 'ok' else None,
+            'has_history': state.db.trade_count() > 0,
+        }
+
+    brief = {
+        'risks': brief_risks(options_by_symbol),
+        'exdiv': insights.upcoming(dividends, symbols, today, BRIEF_LOOKAHEAD_DAYS),
+        'earnings': insights.upcoming(earnings_dates(), symbols, today, BRIEF_LOOKAHEAD_DAYS),
+        'lookahead_days': BRIEF_LOOKAHEAD_DAYS,
+    }
+    # None (not zeros) when the history can't be read: "$0 this month" and
+    # "couldn't tell" must not look the same.
+    brief['income'] = _safe_lookup('brief income', income, None)
+    return brief
+
+
 def enhance_with_market_data(basic_data):
     """Process market data into the legacy positional-array format the
     Positions tab renders, plus the new object-keyed options payload."""
@@ -776,7 +888,12 @@ def enhance_with_market_data(basic_data):
     for rows in options_by_symbol.values():
         rows.sort(key=lambda r: (r.get('expiry') or '', r.get('strike') or 0))
 
+    today = ctx['today']
     return {
+        'ladder': insights.expiration_ladder(options_by_symbol),
+        'brief': build_brief(options_by_symbol,
+                             [p['symbol'] for p in basic_data['positions']],
+                             market_data, today),
         'positions': enhanced_positions,
         'incomplete_lots': enhanced_incomplete,
         'watchlist': enhanced_watchlist,
@@ -1012,23 +1129,11 @@ def api_download_update():
     pending = state.pending_update
     if not pending or not pending.get('download_url'):
         return jsonify({'success': False, 'error': 'No update available'})
-
     try:
-        download_path = app_update.download_update(
-            pending['download_url'], pending['asset_name'], USER_AGENT)
+        download_path = app_update.fetch_verified_update(pending, USER_AGENT)
         if not download_path:
-            return jsonify({'success': False, 'error': 'Download failed'})
-
-        if not app_update.verify_download(
-                download_path, pending['asset_name'],
-                pending.get('checksums_url'), USER_AGENT):
-            try:
-                os.remove(download_path)
-            except OSError:
-                pass
             return jsonify({'success': False,
-                            'error': 'Update failed verification and was discarded.'})
-
+                            'error': 'The update could not be downloaded and verified.'})
         install_thread = threading.Thread(
             target=app_update.install_update,
             args=(download_path, state.cleanup), daemon=True)
@@ -1086,12 +1191,16 @@ def api_tranches():
         tranches, _ = rebuild_and_store_tranches()
         prices = _current_prices()
 
+        wash_closed, wash_windows = insights.wash_sale_flags(
+            tranches, market_today())
+
         by_symbol = {}
         for t in tranches:
             symbol = t['symbol']
             current = safe_number(prices.get(symbol, 0))
             row = dict(t)
             row['current_price'] = current
+            row['wash_sale'] = wash_closed.get(t['id'])
             if t['status'] == 'OPEN':
                 stock_pl = (current - (t['open_price'] or 0)) * t['qty'] if current else None
                 row['unrealized_pl'] = (
@@ -1138,6 +1247,9 @@ def api_tranches():
 
             groups.append({
                 'symbol': symbol,
+                # Advisory: a loss was taken here in the last 30 days, so
+                # buying again before `until` could make it a wash sale.
+                'wash_window': wash_windows.get(symbol),
                 'open': open_rows,
                 'closed': closed_rows,
                 'open_shares': sum(r['qty'] for r in open_rows),
@@ -1166,7 +1278,9 @@ def api_income():
         open_tranches = [t for t in tranches if t['status'] == 'OPEN']
         weekly_goal = safe_number(state.db.get_setting('weekly_premium_goal', 0))
         monthly_goal = safe_number(state.db.get_setting('monthly_premium_goal', 0))
-        summary = income_summary(events, closed, weekly_goal, monthly_goal)
+        today = market_today()
+        summary = income_summary(events, closed, weekly_goal, monthly_goal, today=today)
+        summary['years'] = insights.year_summaries(events, tranches, today)
         summary['weekly_goal'] = weekly_goal
         summary['monthly_goal'] = monthly_goal
         summary['trade_count'] = state.db.trade_count()
@@ -1185,6 +1299,8 @@ def api_income():
             has_price = True
             unrealized += (current - (t['open_price'] or 0)) * t['qty'] + t['premium']
         summary['unrealized_pl_open'] = round(unrealized, 2) if has_price else None
+        summary['leaderboard'] = insights.ticker_leaderboard(
+            state.db.get_trades(), tranches, events, prices, today)
 
         return jsonify(summary)
     except Exception as e:
@@ -1205,6 +1321,8 @@ def api_get_settings():
         'weekly_premium_goal': safe_number(state.db.get_setting('weekly_premium_goal', 0)),
         'monthly_premium_goal': safe_number(state.db.get_setting('monthly_premium_goal', 0)),
         'data_dir': os.path.dirname(state.db.path),
+        'auto_update': auto_update_enabled(),
+        'app_version': APP_VERSION,
         'trade_count': state.db.trade_count(),
         'last_import': state.db.last_flex_import(),
     })
@@ -1233,6 +1351,8 @@ def api_post_settings():
     if 'monthly_premium_goal' in payload:
         state.db.set_setting('monthly_premium_goal',
                              safe_number(payload['monthly_premium_goal']))
+    if 'auto_update' in payload:
+        state.db.set_setting('auto_update', bool(payload['auto_update']))
     return jsonify({'success': True})
 
 
@@ -1278,16 +1398,114 @@ def api_flex_status():
     })
 
 
+CSV_EXPORTS = ('positions', 'tranches', 'income')
+
+
+@app.route('/api/export/csv/<name>', methods=['POST'])
+def api_export_csv(name):
+    # The page can't save this itself: pywebview blocks browser-style
+    # downloads, so <a download> silently did nothing while the UI said
+    # "Exported". We write the file and show Dad where it went.
+    # Requiring text/csv forces a CORS preflight, so a random web page in a
+    # browser can't make this endpoint write files.
+    if name not in CSV_EXPORTS:
+        return jsonify({'success': False, 'error': 'Unknown export'}), 404
+    if request.mimetype != 'text/csv':
+        return jsonify({'success': False, 'error': 'Expected text/csv'}), 415
+    csv_text = request.get_data(as_text=True)
+    if not csv_text.strip() or len(csv_text) > 5_000_000:
+        return jsonify({'success': False, 'error': 'Nothing to export'}), 400
+    try:
+        # shortcut: assumes Downloads is at ~/Downloads (falls back to the app's
+        # export folder), upgrade to SHGetKnownFolderPath if he relocates it.
+        downloads = os.path.join(os.path.expanduser('~'), 'Downloads')
+        out_dir = downloads if os.path.isdir(downloads) else os.path.join(APP_DIR, 'export')
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, f'ttc_{name}_{datetime.now():%Y-%m-%d_%H%M%S}.csv')
+        # utf-8-sig: without the BOM Excel garbles non-ASCII cells
+        with open(path, 'w', newline='', encoding='utf-8-sig') as f:
+            f.write(csv_text)
+        reveal_in_file_manager(path)
+        return jsonify({'success': True, 'path': path})
+    except Exception as e:
+        logger.error(f'{name} export failed: {e}', exc_info=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @app.route('/api/export', methods=['POST'])
 def api_export():
     try:
         export_dir = os.path.join(APP_DIR, 'export')
         written = state.db.export_to(export_dir)
+        if written:
+            reveal_in_file_manager(written[0])
         return jsonify({'success': True, 'files': [os.path.basename(p) for p in written],
                         'directory': export_dir})
     except Exception as e:
         logger.error(f'Export failed: {e}', exc_info=True)
         return jsonify({'success': False, 'error': str(e)}), 500
+
+
+def support_folders():
+    return {
+        'logs': os.path.join(APP_DIR, 'log'),
+        'export': os.path.join(APP_DIR, 'export'),
+        'backups': os.path.join(APP_DIR, 'backups'),
+        'reports': os.path.join(APP_DIR, support.REPORTS_DIR),
+    }
+
+
+# The JSON POST routes below require a JSON content type for the same reason
+# the CSV route requires text/csv: it forces a preflight, so another web page
+# open in a browser can't trigger them.
+@app.route('/api/open-folder', methods=['POST'])
+def api_open_folder():
+    folder = support_folders().get((request.get_json(silent=True) or {}).get('which'))
+    if not folder:
+        return jsonify({'success': False, 'error': 'Unknown folder'}), 400
+    os.makedirs(folder, exist_ok=True)
+    open_folder(folder)
+    return jsonify({'success': True, 'path': folder})
+
+
+EXTERNAL_LINK_PREFIX = 'https://www.tradingview.com/'
+
+
+@app.route('/api/open-url', methods=['POST'])
+def api_open_url():
+    """Open a ticker link in the real browser. Done here rather than with a
+    plain <a target="_blank"> so it behaves the same in every webview build
+    instead of depending on how each one treats new-window links."""
+    url = str((request.get_json(silent=True) or {}).get('url') or '')
+    if not url.startswith(EXTERNAL_LINK_PREFIX):
+        return jsonify({'success': False, 'error': 'Link not allowed'}), 400
+    webbrowser.open(url)
+    return jsonify({'success': True})
+
+
+@app.route('/api/report', methods=['POST'])
+def api_report():
+    payload = request.get_json(silent=True) or {}
+    note = str(payload.get('note') or '').strip()[:5000]
+    if not note:
+        return jsonify({'success': False, 'error': 'Write a short note first.'}), 400
+    try:
+        diagnostics = _safe_lookup('diagnostics', build_diagnostics, None)
+        folder = support.create_problem_report(
+            APP_DIR, note, diagnostics=diagnostics, ui_state=payload.get('ui_state'))
+        logger.info(f'Problem report saved to {folder}')
+        _safe_lookup('health', write_health_file, None)
+        return jsonify({'success': True, 'path': folder})
+    except Exception as e:
+        logger.error(f'Could not save problem report: {e}', exc_info=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/whats-new')
+def api_whats_new():
+    """Release notes to show once after an update; cleared when read."""
+    notes, state.whats_new = state.whats_new, None
+    return jsonify(notes or {})
 
 
 # ============================================
@@ -1307,25 +1525,158 @@ def show_update_dialog(update_info):
         logger.warning(f"Could not show update dialog: {e}")
 
 
-def show_startup_toast(message, kind='info'):
+def show_startup_toast(message, kind='info', duration=6000):
     if not state.webview_window:
         return
     try:
         state.webview_window.evaluate_js(
             'if (typeof showToast === "function") { showToast('
-            + json.dumps(message) + ', ' + json.dumps(kind) + ', 6000); }')
+            + json.dumps(message) + ', ' + json.dumps(kind) + ', ' + str(int(duration))
+            + ', "always"); }')
     except Exception as e:
         logger.debug(f'Could not show startup toast: {e}')
 
 
-def check_updates_background():
+def auto_update_enabled():
+    return state.db.get_setting('auto_update', True) is not False
+
+
+def can_self_update():
+    """Only the packaged Windows exe can swap itself in place."""
+    return platform.system() == 'Windows' and getattr(sys, 'frozen', False)
+
+
+def check_and_apply_update(at_startup=False):
+    """Check GitHub for a newer release and, when allowed, install it with no
+    click from Dad: download, verify the checksum, restart into it.
+
+    Runs entirely in the backend on purpose. If a release ever ships with a
+    broken page, the updater must still be able to replace it."""
+    info = app_update.check_for_updates(APP_VERSION, USER_AGENT)
+    state.last_update_check = {
+        'ts': datetime.now().isoformat(timespec='seconds'),
+        'available': bool(info.get('available')),
+        'latest_version': info.get('latest_version'),
+        'error': info.get('error'),
+    }
+    if not info.get('available'):
+        return 'none'
+    state.pending_update = info
+    last_attempt = state.db.get_setting('auto_update_attempt')
+    if not (can_self_update() and app_update.should_auto_install(
+            info, auto_update_enabled(), last_attempt)):
+        show_update_dialog(info)
+        return 'offered'
+
+    version = info['latest_version']
+    # Recorded BEFORE trying, so a release that fails to apply is tried once
+    # and then left to the manual banner instead of restart-looping.
+    state.db.set_setting('auto_update_attempt', {
+        'version': version, 'ts': datetime.now().isoformat(timespec='seconds')})
+    logger.info(f'Auto-update: fetching {version}')
+    path = app_update.fetch_verified_update(info, USER_AGENT)
+    if not path:
+        show_update_dialog(info)
+        return 'offered'
+    for _ in range(60):  # give a running trade-history import up to 2 minutes to finish
+        if not state.flex_import['running']:
+            break
+        time.sleep(2)
+    if at_startup:
+        show_startup_toast(f'Installing update {version}. The app will restart in a moment.',
+                           'info', 0)
+        time.sleep(4)
+    else:
+        show_startup_toast(f'Update {version} is ready. The app will restart in 1 minute '
+                           'to install it.', 'info', 0)
+        time.sleep(60)
+    app_update.install_update(path, state.cleanup)  # exits the process on success
+    show_update_dialog(info)
+    return 'offered'
+
+
+def updater_background():
     time.sleep(3)
     for message, kind in state.startup_messages:
         show_startup_toast(message, kind)
-    update_info = app_update.check_for_updates(APP_VERSION, USER_AGENT)
-    if update_info.get('available'):
-        state.pending_update = update_info
-        show_update_dialog(update_info)
+    at_startup = True
+    while True:
+        try:
+            check_and_apply_update(at_startup)
+        except Exception as e:
+            logger.warning(f'Update check failed: {e}')
+        at_startup = False
+        time.sleep(UPDATE_CHECK_HOURS * 3600)
+
+
+def build_health():
+    """Small status file for Brandon (synced through Dropbox). No positions,
+    balances or credentials -- just whether the app is healthy."""
+    status = state.ibkr.status() if state.ibkr is not None else {}
+    last_import = state.db.last_flex_import() or {}
+    backups_dir = support_folders()['backups']
+    backups = sorted(os.listdir(backups_dir)) if os.path.isdir(backups_dir) else []
+    return {
+        'app_version': APP_VERSION,
+        'platform': platform.platform(),
+        'started': state.started_ts,
+        'written': datetime.now().isoformat(timespec='seconds'),
+        'ibkr': {
+            'connected': bool(status.get('connected')),
+            'last_success': status.get('last_success'),
+            'last_error': status.get('last_error'),
+            'last_error_message': status.get('last_error_message'),
+            'consecutive_failures': status.get('consecutive_failures', 0),
+        },
+        'trade_history': {
+            'trade_count': state.db.trade_count(),
+            'last_import': last_import.get('requested_ts'),
+            'last_import_status': last_import.get('status'),
+            'last_import_error': last_import.get('error'),
+        },
+        'updates': {
+            'auto_update': auto_update_enabled(),
+            'last_check': state.last_update_check,
+            'last_auto_attempt': state.db.get_setting('auto_update_attempt'),
+        },
+        'latest_backup': backups[-1] if backups else None,
+        'recent_errors': list(support.error_memory.records),
+    }
+
+
+def write_health_file():
+    return support.write_health(APP_DIR, build_health())
+
+
+def refresh_earnings_dates():
+    """Refetch earnings dates when the stored set is older than the refresh
+    interval. A failed fetch keeps the old dates and is retried next pass."""
+    stored = state.db.get_setting('earnings_dates') or {}
+    try:
+        age = datetime.now() - datetime.fromisoformat(stored.get('fetched_ts'))
+        if age < timedelta(hours=EARNINGS_REFRESH_HOURS):
+            return
+    except (TypeError, ValueError):
+        pass
+    symbols = [s for s in state.db.get_watchlist() if not is_cusip(s)]
+    dates = fetch_yahoo_earnings(symbols)
+    if dates:
+        state.db.set_setting('earnings_dates', {
+            'fetched_ts': datetime.now().isoformat(timespec='seconds'), 'dates': dates})
+
+
+def maintenance_background():
+    """Housekeeping that must never touch the request path: the daily
+    database backup, earnings dates, and the health file."""
+    time.sleep(20)
+    earnings_tried = 0.0
+    while True:
+        _safe_lookup('backup', lambda: state.db.backup_zip(support_folders()['backups']), None)
+        if time.time() - earnings_tried > 3600:  # at most one network try an hour
+            earnings_tried = time.time()
+            _safe_lookup('earnings refresh', refresh_earnings_dates, None)
+        _safe_lookup('health', write_health_file, None)
+        time.sleep(MAINTENANCE_INTERVAL_SECONDS)
 
 
 def auto_flex_import_background():

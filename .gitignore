@@ -62,3 +62,6 @@ qual_failures.json
 
 # Local deployment helper (contains a private local path; repo is public)
 /deploy_to_dad.sh
+health.json
+/reports/
+/backups/

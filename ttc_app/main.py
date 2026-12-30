@@ -24,6 +24,8 @@ from ttc_app.config import (
 from ttc_app.db import Database
 from ttc_app.ibkr_manager import IBKRManager
 from ttc_app import web
+from ttc_app.support import error_memory
+from ttc_app.whats_new import notes_between
 from ttc_app.web import app, state
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,7 @@ def setup_logging():
         maxBytes=1 * 1024 * 1024, backupCount=5)
     handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
     logging.getLogger().addHandler(handler)
+    logging.getLogger().addHandler(error_memory)
 
 
 def find_available_port(start_port=DEFAULT_PORT, max_tries=MAX_PORT_TRIES):
@@ -89,6 +92,9 @@ def record_version_transition():
     if previous_version and app_update.parse_version(previous_version) < app_update.parse_version(APP_VERSION):
         logger.info(f'Updated from v{previous_version} to v{APP_VERSION}')
         state.startup_messages.append((f'Updated to v{APP_VERSION}', 'success'))
+        notes = notes_between(previous_version, APP_VERSION, app_update.parse_version)
+        if notes:
+            state.whats_new = {'version': APP_VERSION, 'releases': notes}
     failed_update_message = app_update.check_post_update_state(APP_DIR)
     if failed_update_message:
         state.startup_messages.append(
@@ -211,7 +217,8 @@ def main():
     server_thread.start()
     logger.info(f'Server thread started on port {port}')
 
-    threading.Thread(target=web.check_updates_background, daemon=True).start()
+    threading.Thread(target=web.updater_background, daemon=True).start()
+    threading.Thread(target=web.maintenance_background, daemon=True).start()
     threading.Thread(target=web.auto_flex_import_background, daemon=True).start()
 
     if HAS_WEBVIEW:

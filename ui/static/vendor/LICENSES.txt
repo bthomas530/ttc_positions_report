@@ -1,0 +1,6 @@
+Third-party assets bundled for offline use.
+
+Font Awesome Free 6.4.0 (fontawesome.com)
+  Icons: CC BY 4.0. Fonts: SIL OFL 1.1. Code: MIT.
+JetBrains Mono: SIL OFL 1.1
+Plus Jakarta Sans: SIL OFL 1.1

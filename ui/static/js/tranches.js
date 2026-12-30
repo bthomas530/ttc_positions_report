@@ -9,6 +9,37 @@ function fmtDate(iso) {
     }
 }
 
+let lastTranches = null;
+
+// Wash-sale dates are date-only strings: shortDate(), not fmtDate() (which
+// would read them as UTC midnight and show the day before in US time zones).
+function washTip(t) {
+    return "Possible wash sale: this lot sold at a loss, and " + t.symbol + " was also bought (or put to you) on " +
+        shortDate(t.wash_sale.replacement_date) + ", within 30 days " + t.wash_sale.direction +
+        " the sale. If so, the loss can’t be deducted now; it is added to the cost of those other shares instead. " +
+        "A heads-up only — IBKR’s 1099-B is the authority.";
+}
+
+function exportTranches() {
+    if (!lastTranches || !lastTranches.groups || lastTranches.groups.length === 0) {
+        showToast("No tranches to export", "error", 3000, "errors");
+        return;
+    }
+    const rows = [["Symbol", "Status", "Opened", "Qty", "Open Price", "Premium", "Net Basis", "Opened By",
+                   "Closed", "Close Price", "Closed By", "Realized P/L", "Current Price", "Unrealized P/L",
+                   "Term", "Seeded", "Possible Wash Sale"]];
+    const day = ts => (ts || "").slice(0, 10);
+    const num = v => (typeof v === "number" ? v.toFixed(2) : "");
+    lastTranches.groups.forEach(g => g.open.concat(g.closed).forEach(t => rows.push([
+        t.symbol, t.status, day(t.opened_ts), t.qty, num(t.open_price), num(t.premium), num(t.net_basis),
+        t.open_source, day(t.closed_ts), num(t.close_price), t.close_source || "",
+        t.status === "CLOSED" ? num(t.realized_pl) : "", t.status === "CLOSED" ? "" : num(t.current_price),
+        t.status === "CLOSED" ? "" : num(t.unrealized_pl), t.term || "", t.inferred ? "yes" : "",
+        t.wash_sale ? "replacement " + t.wash_sale.replacement_date : "",
+    ])));
+    saveCsv("tranches", rows);
+}
+
 async function loadTranches() {
     const container = document.getElementById("tranches-content");
     container.innerHTML = '<div class="skeleton-loader"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>';
@@ -16,6 +47,7 @@ async function loadTranches() {
         const response = await fetch("/api/tranches");
         const data = await response.json();
         if (data.error) throw new Error(data.error);
+        lastTranches = data;
         renderTranches(data);
     } catch (err) {
         container.innerHTML = '<div class="empty-state"><i class="fas fa-triangle-exclamation"></i>Could not load tranches: '
@@ -89,8 +121,9 @@ function renderTranches(data) {
 
         const closedRows = group.closed.map(t => {
             const plClass = (t.realized_pl || 0) >= 0 ? "positive" : "negative";
-            const how = t.close_source === "CALL_ASSIGNMENT"
+            let how = t.close_source === "CALL_ASSIGNMENT"
                 ? '<span class="badge assignment">CALLED AWAY</span>' : 'sold';
+            if (t.wash_sale) how += ' <span class="badge wash" title="' + escapeHtml(washTip(t)) + '">WASH SALE?</span>';
             return '<tr>' +
                 '<td>' + fmtDate(t.opened_ts) + '</td>' +
                 '<td>' + t.qty + '</td>' +
@@ -105,7 +138,12 @@ function renderTranches(data) {
 
         let html =
             '<div class="section-header" onclick="toggleSection(\'' + sectionId + '\')">' +
-                '<h2>' + escapeHtml(group.symbol) + '</h2>' +
+                '<h2>' + escapeHtml(group.symbol) +
+                    (group.wash_window ? ' <span class="badge wash" title="' + escapeHtml(
+                        "A lot of " + group.symbol + " was sold at a loss on " + shortDate(group.wash_window.loss_date) +
+                        ". Buying it again, or being assigned on a put, on or before " + shortDate(group.wash_window.until) +
+                        " could make that a wash sale (the loss can’t be deducted now). A heads-up only.") +
+                        '">WASH WINDOW TO ' + escapeHtml(shortDate(group.wash_window.until)) + '</span>' : '') + '</h2>' +
                 '<div class="section-controls">' +
                     '<div class="tranche-group-stats">' +
                         '<span>Open: <b>' + group.open_shares + ' sh</b></span>' +
@@ -214,6 +252,7 @@ function clearTrancheSearch() {
 document.addEventListener("DOMContentLoaded", () => {
     const btn = document.getElementById("tranchesRefreshBtn");
     if (btn) btn.addEventListener("click", loadTranches);
+    document.getElementById("tranchesExportBtn").addEventListener("click", exportTranches);
     const searchInput = document.getElementById("trancheSearchInput");
     if (searchInput) searchInput.addEventListener("input", (e) => filterTranches(e.target.value));
     const clearBtn = document.getElementById("clearTrancheSearch");

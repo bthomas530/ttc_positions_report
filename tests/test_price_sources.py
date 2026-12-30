@@ -51,3 +51,21 @@ class TestCboeParsing:
                             lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(RuntimeError))
         assert price_sources.fetch_cboe_prices(['912828YK0']) == {}
         assert calls == []
+
+
+class TestYahooEarnings:
+    def test_parses_dates_in_exchange_time(self):
+        from ttc_app.price_sources import parse_yahoo_earnings
+        payload = {'quoteResponse': {'result': [
+            # 2027-01-28 21:00 UTC = 4pm New York
+            {'symbol': 'AAPL', 'earningsTimestampStart': 1801170000,
+             'gmtOffSetMilliseconds': -18000000, 'isEarningsDateEstimate': False},
+            # 2027-01-28 02:00 UTC is still the 27th in New York
+            {'symbol': 'LATE', 'earningsTimestamp': 1801101600, 'gmtOffSetMilliseconds': -18000000},
+            {'symbol': 'NONE'},
+        ]}}
+        assert parse_yahoo_earnings(payload) == {
+            'AAPL': {'date': '2027-01-28', 'estimate': False},
+            'LATE': {'date': '2027-01-27', 'estimate': True},
+        }
+        assert parse_yahoo_earnings({}) == {}

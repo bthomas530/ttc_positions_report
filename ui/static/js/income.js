@@ -1,6 +1,73 @@
 // Income tab: premium collected, realized/unrealized P/L, and outcome
 // breakdowns from /api/income
 
+let lastIncome = null;
+let incomeYear = null;  // the year picked in the Year summary; kept across refreshes
+
+function currentIncomeYear(data) {
+    const years = Object.keys(data.years || {}).sort().reverse();
+    if (years.length === 0) return null;
+    if (!incomeYear || !data.years[incomeYear]) {
+        const now = String(new Date().getFullYear());
+        incomeYear = data.years[now] ? now : years[0];
+    }
+    return incomeYear;
+}
+
+const signed = v => '<td class="' + (v >= 0 ? 'positive' : 'negative') + '">' + fmtMoney(v, true) + '</td>';
+
+function yearSummarySection(data) {
+    const year = currentIncomeYear(data);
+    if (!year) return section('Year summary', 'fa-file-invoice-dollar', '<div class="no-results">No history yet.</div>', true);
+    const y = data.years[year];
+    const options = Object.keys(data.years).sort().reverse().map(k =>
+        '<option value="' + k + '"' + (k === year ? ' selected' : '') + '>' + k + '</option>').join("");
+    const row = (r, first) => '<tr' + (first === 'Total' ? ' class="total-row"' : '') + '><td>' + escapeHtml(first) + '</td>' +
+        signed(r.premium) + signed(r.realized_pl) + '<td>' + r.lots_closed + '</td>' +
+        signed(r.short_term_pl) + signed(r.long_term_pl) + signed(r.unknown_term_pl) +
+        '<td>' + (r.wash_flags || '') + '</td></tr>';
+    const symbolRows = y.by_symbol.map(r => row(r, r.symbol)).join("") + row(y.totals, 'Total');
+    const monthRows = y.by_month.map(m => '<tr><td>' + escapeHtml(m.month) + '</td>' + signed(m.premium) + signed(m.realized_pl) + '</tr>').join("");
+    return section('Year summary', 'fa-file-invoice-dollar',
+        '<div class="year-toolbar"><label for="incomeYearSelect">Year</label><select id="incomeYearSelect">' + options + '</select>' +
+        '<span>“Export year” at the top saves this as a spreadsheet file.</span></div>' +
+        '<div class="table-container">' + table([['Symbol', 'income.symbol'], ['Premium', 'income.year_premium'],
+            ['Realized P/L', 'income.year_realized'], ['Lots closed', 'income.year_lots'], ['Short-term', 'income.year_short'],
+            ['Long-term', 'income.year_long'], ['Term unknown', 'income.year_unknown'], ['Wash flags', 'income.year_wash']],
+            symbolRows, '') + '</div>' +
+        '<div class="table-container">' + table([['Month', 'income.month'], ['Premium', 'income.year_premium'],
+            ['Realized P/L', 'income.year_realized']], monthRows, 'No activity.') + '</div>' +
+        '<div class="year-note">Premium and Realized P/L overlap (a closed lot’s premium is in both) — don’t add them together. ' +
+        'These are the app’s own bookkeeping to hand the accountant alongside IBKR’s 1099-B, which is the official record.</div>', true);
+}
+
+function leaderboardSection(data) {
+    const cell = v => v === null || v === undefined ? '<td>—</td>' : signed(v);
+    const rows = (data.leaderboard || []).map(r => '<tr><td>' + escapeHtml(r.symbol) + '</td>' +
+        cell(r.premium) + cell(r.stock_closed) + cell(r.stock_open) + cell(r.total) +
+        '<td>' + (r.avg_capital ? fmtMoney(r.avg_capital, false, 0) : '—') + '</td>' +
+        '<td class="' + (r.annualized_pct === null ? '' : (r.annualized_pct >= 0 ? 'positive' : 'negative')) + '">' +
+        (r.annualized_pct === null ? '—' : r.annualized_pct.toFixed(1) + '%' + (r.partial ? ' *' : '')) + '</td></tr>').join("");
+    return section('Ticker leaderboard', 'fa-ranking-star',
+        table([['Symbol', 'income.symbol'], ['Premium', 'income.lb_premium'], ['Closed shares', 'income.lb_stock_closed'],
+               ['Open shares', 'income.lb_stock_open'], ['Total', 'income.lb_total'], ['Avg capital', 'income.lb_capital'],
+               ['Annualized', 'income.lb_annualized']], rows, 'No history yet.'));
+}
+
+function exportIncomeYear() {
+    const year = lastIncome && currentIncomeYear(lastIncome);
+    if (!year) { showToast("No income history to export", "error", 3000, "errors"); return; }
+    const y = lastIncome.years[year];
+    const m = v => Number(v).toFixed(2);
+    const rows = [["TTC year summary", year], ["Premium and Realized P/L overlap: do not add them together. IBKR 1099-B is the official record."], [],
+        ["By symbol"], ["Symbol", "Net premium", "Realized P/L (closed lots)", "Lots closed", "Short-term P/L", "Long-term P/L", "Term unknown P/L", "Possible wash sales"]];
+    y.by_symbol.concat([{ ...y.totals, symbol: "TOTAL" }]).forEach(r => rows.push(
+        [r.symbol, m(r.premium), m(r.realized_pl), r.lots_closed, m(r.short_term_pl), m(r.long_term_pl), m(r.unknown_term_pl), r.wash_flags]));
+    rows.push([], ["By month"], ["Month", "Net premium", "Realized P/L (closed lots)"]);
+    y.by_month.forEach(r => rows.push([r.month, m(r.premium), m(r.realized_pl)]));
+    saveCsv("income", rows);
+}
+
 async function loadIncome() {
     const container = document.getElementById("income-content");
     container.innerHTML = '<div class="skeleton-loader"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>';
@@ -8,6 +75,7 @@ async function loadIncome() {
         const response = await fetch("/api/income");
         const data = await response.json();
         if (data.error) throw new Error(data.error);
+        lastIncome = data;
         renderIncome(data);
     } catch (err) {
         container.innerHTML = '<div class="empty-state"><i class="fas fa-triangle-exclamation"></i>Could not load income: '
@@ -29,14 +97,12 @@ function renderIncome(data) {
 
     const weekly = data.weekly_premium || [];
     const monthly = data.monthly_premium || [];
-    const thisWeek = weekly.length ? weekly[0] : null;
-    const thisMonth = monthly.length ? monthly[0] : null;
     const weeklyGoal = data.weekly_goal || 0;
     const monthlyGoal = data.monthly_goal || 0;
 
     let cards = '<div class="income-cards">';
-    cards += incomeCard('Premium this week', thisWeek ? thisWeek.amount : 0, weeklyGoal, data.weekly_streak, 'income.card_week');
-    cards += incomeCard('Premium this month', thisMonth ? thisMonth.amount : 0, monthlyGoal, data.monthly_streak, 'income.card_month');
+    cards += incomeCard('Premium this week', data.this_week || 0, weeklyGoal, data.weekly_streak, 'income.card_week');
+    cards += incomeCard('Premium this month', data.this_month || 0, monthlyGoal, data.monthly_streak, 'income.card_month');
     cards += incomeCard('Realized P/L (closed tranches)', data.realized_pl_closed || 0, 0, null, 'income.card_realized');
     cards += incomeCard('Unrealized P/L (open tranches)', data.unrealized_pl_open, 0, null, 'income.card_unrealized');
     cards += '</div>';
@@ -59,11 +125,6 @@ function renderIncome(data) {
             '<td class="' + (m.amount >= 0 ? 'positive' : 'negative') + '">' + fmtMoney(m.amount, true) + goalMark + '</td></tr>';
     }).join("");
 
-    const bySymbol = (data.by_symbol || []).map(s =>
-        '<tr><td>' + escapeHtml(s.symbol) + '</td>' +
-        '<td class="' + (s.premium >= 0 ? 'positive' : 'negative') + '">' + fmtMoney(s.premium, true) + '</td></tr>'
-    ).join("");
-
     const assignments = (data.assignments || []).slice(-15).reverse().map(a =>
         '<tr><td>' + fmtDate(a.ts) + '</td><td>' + escapeHtml(a.symbol) + '</td>' +
         '<td>' + escapeHtml(a.event_type === 'PUT_ASSIGNED' ? 'Put assigned (shares in)' : 'Called away (shares out)') + '</td>' +
@@ -73,10 +134,9 @@ function renderIncome(data) {
     container.innerHTML = cards +
         section('Weekly premium trend', 'fa-chart-column', trendChart || '<div class="no-results">No premium recorded yet.</div>', true) +
         outcomesSection(data.outcomes) +
+        yearSummarySection(data) +
+        leaderboardSection(data) +
         '<div class="sections-container">' +
-        section('Premium by symbol', 'fa-tags',
-            table([['Symbol', 'income.symbol'], ['Premium', 'income.premium_symbol']],
-                  bySymbol, 'No premium recorded yet.')) +
         section('Premium by week', 'fa-calendar-week',
             table([['Week', 'income.week'], ['Premium', 'income.premium_period']],
                   weekRows, 'No premium recorded yet.')) +
@@ -88,6 +148,8 @@ function renderIncome(data) {
                    ['What happened', 'income.assign_what'], ['Amount', 'income.assign_amount']],
                   assignments, 'No assignments in the imported history.')) +
         '</div>';
+    const select = document.getElementById("incomeYearSelect");
+    if (select) select.addEventListener("change", (e) => { incomeYear = e.target.value; renderIncome(data); });
 }
 
 function incomeCard(label, amount, goal, streak, helpKey) {
@@ -196,4 +258,5 @@ function table(headers, rows, emptyMessage) {
 document.addEventListener("DOMContentLoaded", () => {
     const btn = document.getElementById("incomeRefreshBtn");
     if (btn) btn.addEventListener("click", loadIncome);
+    document.getElementById("incomeExportBtn").addEventListener("click", exportIncomeYear);
 });

@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TTC Positions Report</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Icons and fonts ship with the app (ui/static/vendor): loaded from a
+         CDN, a blocked or offline connection left icon-only buttons blank. -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fontawesome/css/all.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/fonts.css') }}">
 </head>
 <body>
     <div id="toast-container"></div>
@@ -42,6 +42,16 @@
             <div class="diagnostics-footer">
                 <button id="diagnosticsRefreshBtn" class="refresh-btn"><i class="fa-solid fa-arrows-rotate"></i> <span>Re-run probe</span></button>
             </div>
+        </div>
+    </div>
+    <div id="whatsnew-modal" class="modal">
+        <div class="modal-content whatsnew-modal-content">
+            <div class="modal-header">
+                <h3><i class="fas fa-gift"></i> <span id="whatsnew-title">What’s new</span></h3>
+                <button class="modal-close" onclick="closeWhatsNewModal()">&times;</button>
+            </div>
+            <div id="whatsnew-body" class="whatsnew-body"></div>
+            <div class="columns-footer"><span></span><button class="refresh-btn" onclick="closeWhatsNewModal()">Got it</button></div>
         </div>
     </div>
     <div id="columns-modal" class="modal">
@@ -117,6 +127,20 @@
             </div>
             <div class="last-update"><span id="lastUpdate"><i class="far fa-clock"></i><span>Waiting for data...</span></span><span class="help-hint"><i class="fas fa-circle-info"></i> Hover any column header for what it means and how it’s calculated</span></div>
             <div class="sections-container">
+                <section class="section" id="brief-section">
+                    <div class="section-header" onclick="toggleSection('brief')">
+                        <h2><i class="fas fa-mug-hot"></i> Morning Brief</h2>
+                        <div class="section-controls"><span class="section-count" id="brief-count" title="Written options that need a look">0</span><i class="fas fa-chevron-down section-toggle"></i></div>
+                    </div>
+                    <div class="section-content"><div id="brief-content"><div class="no-results">Waiting for data...</div></div></div>
+                </section>
+                <section class="section" id="ladder-section">
+                    <div class="section-header" onclick="toggleSection('ladder')">
+                        <h2><i class="fas fa-stairs"></i> Expiration Ladder</h2>
+                        <div class="section-controls"><span class="section-count" id="ladder-count" title="Expiration dates with written options">0</span><i class="fas fa-chevron-down section-toggle"></i></div>
+                    </div>
+                    <div class="section-content"><div class="table-container" id="ladder-table"><div class="no-results">Waiting for data...</div></div></div>
+                </section>
                 <section class="section" id="positions-section">
                     <div class="section-header" onclick="toggleSection('positions')">
                         <h2><i class="fas fa-briefcase"></i> Positions</h2>
@@ -156,7 +180,10 @@
                     <input type="text" id="trancheSearchInput" placeholder="Search symbols...">
                     <button id="clearTrancheSearch" class="clear-search" title="Clear search"><i class="fas fa-times"></i></button>
                 </div>
-                <button id="tranchesRefreshBtn" class="refresh-btn"><i class="fa-solid fa-arrows-rotate"></i> <span>Refresh</span></button>
+                <div class="control-group">
+                    <button id="tranchesExportBtn" class="refresh-btn secondary" title="Save every lot to a CSV file in Downloads"><i class="fas fa-download"></i> <span>Export</span></button>
+                    <button id="tranchesRefreshBtn" class="refresh-btn"><i class="fa-solid fa-arrows-rotate"></i> <span>Refresh</span></button>
+                </div>
             </div>
             <div class="panel-toolbar">
                 <div class="panel-note"><i class="fas fa-layer-group"></i>
@@ -173,7 +200,10 @@
                 <div class="panel-note"><i class="fas fa-sack-dollar"></i>
                     Premium collected from selling puts and calls, and realized P/L from closed tranches.
                 </div>
-                <button id="incomeRefreshBtn" class="refresh-btn"><i class="fa-solid fa-arrows-rotate"></i> <span>Refresh</span></button>
+                <div class="control-group">
+                    <button id="incomeExportBtn" class="refresh-btn secondary" title="Save the selected year’s summary to a CSV file in Downloads"><i class="fas fa-download"></i> <span>Export year</span></button>
+                    <button id="incomeRefreshBtn" class="refresh-btn"><i class="fa-solid fa-arrows-rotate"></i> <span>Refresh</span></button>
+                </div>
             </div>
             <div id="income-content"><div class="skeleton-loader"><div class="skeleton-row"></div><div class="skeleton-row"></div></div></div>
         </div>
@@ -291,13 +321,46 @@
                     </div>
                 </section>
                 <section class="section settings-card">
+                    <div class="section-header static"><h2><i class="fas fa-cloud-arrow-down"></i> Updates</h2></div>
+                    <div class="section-content settings-body">
+                        <div class="data-info">Installed version: <b id="settingsVersion">v{{ version }}</b></div>
+                        <div class="checkbox-row">
+                            <input type="checkbox" id="autoUpdate">
+                            <label for="autoUpdate">Install updates automatically</label>
+                        </div>
+                        <span class="form-hint">When Brandon publishes a new version the app downloads it, checks it, and restarts itself to install it. If it arrives while the app is open you get a one-minute warning first. Turn this off to be asked each time instead.</span>
+                        <div class="form-actions">
+                            <button id="checkUpdateBtn" class="refresh-btn secondary"><i class="fas fa-rotate"></i> <span>Check for updates now</span></button>
+                        </div>
+                    </div>
+                </section>
+                <section class="section settings-card">
+                    <div class="section-header static"><h2><i class="fas fa-life-ring"></i> Report a problem</h2></div>
+                    <div class="section-content settings-body">
+                        <div class="form-row">
+                            <label for="reportNote">What went wrong, or what looked off?</label>
+                            <textarea id="reportNote" rows="4" placeholder="e.g. The NVDA put showed EXPIRES TODAY but it expires next week."></textarea>
+                        </div>
+                        <div class="form-actions">
+                            <button id="sendReportBtn" class="refresh-btn"><i class="fas fa-paper-plane"></i> <span>Save report for Brandon</span></button>
+                        </div>
+                        <span class="form-hint">Saves your note with today’s logs and what was on screen into a <code>reports</code> folder next to the app, which syncs to Brandon through Dropbox. It does not email him, so a quick text that you sent one still helps.</span>
+                    </div>
+                </section>
+                <section class="section settings-card">
                     <div class="section-header static"><h2><i class="fas fa-database"></i> Data</h2></div>
                     <div class="section-content settings-body">
                         <div class="data-info" id="dataInfo"></div>
                         <div class="form-actions">
                             <button id="exportDataBtn" class="refresh-btn secondary"><i class="fas fa-file-export"></i> <span>Export data for support</span></button>
                         </div>
-                        <span class="form-hint">Copies the database and CSV files into an <code>export</code> folder next to the app (syncs via Dropbox) so Brandon can look at it remotely.</span>
+                        <span class="form-hint">Copies the database and CSV files into an <code>export</code> folder next to the app (syncs via Dropbox) so Brandon can look at it remotely. The Flex token is left out of the copy.</span>
+                        <div class="form-actions folder-actions">
+                            <button class="refresh-btn secondary open-folder-btn" data-folder="logs"><i class="fas fa-folder-open"></i> <span>Open logs folder</span></button>
+                            <button class="refresh-btn secondary open-folder-btn" data-folder="backups"><i class="fas fa-folder-open"></i> <span>Open backups folder</span></button>
+                            <button class="refresh-btn secondary open-folder-btn" data-folder="export"><i class="fas fa-folder-open"></i> <span>Open export folder</span></button>
+                        </div>
+                        <span class="form-hint">The database is backed up once a day into the <code>backups</code> folder (the last 14 days are kept).</span>
                     </div>
                 </section>
             </div>

@@ -184,3 +184,43 @@ class TestOptionSnapshotLookups:
         later = base + timedelta(days=3)
         db.record_option_snapshots([{**snap, 'conId': 8, 'iv': 0.2}], now=later)
         assert db.option_first_seen([7, 8]) == {8: later.isoformat()}
+
+
+class TestSnapshotAndBackup:
+    def test_snapshot_never_carries_the_flex_token(self, tmp_path):
+        db = make_db(tmp_path)
+        db.set_setting('flex_token', 'SECRET-TOKEN-123456')
+        db.set_setting('flex_query_id', '987')
+        db.insert_trades([TestTrades.TRADE])
+        copy_path = db.snapshot_to(str(tmp_path / 'copy.db'))
+        with open(copy_path, 'rb') as f:
+            assert b'SECRET-TOKEN-123456' not in f.read()
+        copy = Database(path=copy_path)
+        try:
+            assert copy.get_setting('flex_token') is None
+            assert copy.get_setting('flex_query_id') == '987'
+            assert copy.trade_count() == 1
+        finally:
+            copy._conn.close()
+        assert db.get_setting('flex_token') == 'SECRET-TOKEN-123456'   # live DB untouched
+
+    def test_export_copy_has_no_token(self, tmp_path):
+        db = make_db(tmp_path)
+        db.set_setting('flex_token', 'SECRET-TOKEN-123456')
+        written = db.export_to(str(tmp_path / 'export'))
+        for path in written:
+            with open(path, 'rb') as f:
+                assert b'SECRET-TOKEN-123456' not in f.read()
+
+    def test_backup_once_a_day_and_prunes(self, tmp_path):
+        import zipfile
+        db = make_db(tmp_path)
+        backups = tmp_path / 'backups'
+        for day in range(1, 6):
+            assert db.backup_zip(str(backups), keep=3, now=datetime(2026, 6, day))
+        assert db.backup_zip(str(backups), keep=3, now=datetime(2026, 6, 5)) is None
+        names = sorted(os.listdir(backups))
+        assert names == ['ttc_db_2026-06-03.zip', 'ttc_db_2026-06-04.zip', 'ttc_db_2026-06-05.zip']
+        with zipfile.ZipFile(backups / names[-1]) as z:
+            assert z.namelist() == ['ttc.db']
+        assert not os.path.exists(tmp_path / 'backup_tmp.db')

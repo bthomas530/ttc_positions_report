@@ -484,3 +484,196 @@ class TestStageCloseRoute:
         web.state.ibkr = Mgr()
         with web.app.test_client() as c:
             assert c.post('/api/orders/stage-close', json={'conId': 1}).status_code == 409
+
+
+class TestPositionsExport:
+    def test_writes_csv_to_downloads_and_reveals_it(self, monkeypatch, tmp_path):
+        (tmp_path / 'Downloads').mkdir()
+        monkeypatch.setattr(web.os.path, 'expanduser', lambda p: str(tmp_path))
+        revealed = []
+        monkeypatch.setattr(web, 'reveal_in_file_manager', revealed.append)
+        with web.app.test_client() as c:
+            r = c.post('/api/export/csv/positions', data='Symbol,Qty\nAAPL,100\n',
+                       content_type='text/csv').get_json()
+        assert r['success'] and revealed == [r['path']]
+        assert os.path.dirname(r['path']) == str(tmp_path / 'Downloads')
+        with open(r['path'], encoding='utf-8-sig') as f:
+            assert f.read() == 'Symbol,Qty\nAAPL,100\n'
+
+    def test_rejects_non_csv_and_empty(self, monkeypatch):
+        monkeypatch.setattr(web, 'reveal_in_file_manager', lambda p: 1 / 0)
+        with web.app.test_client() as c:
+            assert c.post('/api/export/csv/positions', data='x',
+                          content_type='text/plain').status_code == 415
+            assert c.post('/api/export/csv/positions', data=' ',
+                          content_type='text/csv').status_code == 400
+
+
+class TestBriefAndEarnings:
+    def enhanced(self, earnings_day_offset=3):
+        from datetime import timedelta
+        import pytz
+        from datetime import datetime
+        today = datetime.now(pytz.timezone('America/New_York')).date()
+        put = short_put('AA', 30.0, 5, 1.0, 0.5)
+        put['expiry'] = (today + timedelta(days=5)).isoformat()
+        earnings = {'dates': {'AA': {'date': (today + timedelta(days=earnings_day_offset)).isoformat(),
+                                    'estimate': True}}}
+        return enhance([put], {'AA': {'last': 29.0, 'dividend': {
+            'next_date': (today + timedelta(days=2)).isoformat(), 'next_amount': 0.25}}},
+            settings={'earnings_dates': earnings})
+
+    def test_earnings_inside_expiry_flags_row_brief_and_ladder(self):
+        data = self.enhanced()
+        row = data['options_by_symbol']['AA'][0]
+        assert row['earnings_date'] and row['earnings_estimate'] is True
+        risk = data['brief']['risks'][0]
+        assert risk['symbol'] == 'AA' and risk['kinds'] == ['itm', 'earnings']
+        assert [e['symbol'] for e in data['brief']['earnings']] == ['AA']
+        assert data['brief']['exdiv'][0]['amount'] == 0.25
+        assert data['ladder'][0]['put_capital'] == 5 * 30.0 * 100
+        # FakeDB has no trade history: income must read "unknown", not $0
+        assert data['brief']['income'] is None
+
+    def test_earnings_after_expiry_is_not_flagged(self):
+        row = self.enhanced(earnings_day_offset=9)['options_by_symbol']['AA'][0]
+        assert row['earnings_date'] is None and row['earnings_estimate'] is False
+
+
+class TestSupportRoutes:
+    JSON = {'Content-Type': 'application/json'}
+
+    def test_csv_export_is_allowlisted(self):
+        resp = web.app.test_client().post('/api/export/csv/../../evil', data='a,b\n',
+                                          headers={'Content-Type': 'text/csv'})
+        assert resp.status_code == 404
+        resp = web.app.test_client().post('/api/export/csv/secrets', data='a,b\n',
+                                          headers={'Content-Type': 'text/csv'})
+        assert resp.status_code == 404
+
+    def test_open_folder_only_known_folders(self, tmp_path, monkeypatch):
+        opened = []
+        monkeypatch.setattr(web, 'APP_DIR', str(tmp_path))
+        monkeypatch.setattr(web, 'open_folder', opened.append)
+        client = web.app.test_client()
+        assert client.post('/api/open-folder', json={'which': 'logs'}).get_json()['success']
+        assert opened == [os.path.join(str(tmp_path), 'log')]
+        assert client.post('/api/open-folder', json={'which': '../..'}).status_code == 400
+        assert client.post('/api/open-folder', json={'which': 'C:\\Windows'}).status_code == 400
+        assert len(opened) == 1
+
+    def test_open_url_only_tradingview(self, monkeypatch):
+        opened = []
+        monkeypatch.setattr(web.webbrowser, 'open', opened.append)
+        client = web.app.test_client()
+        good = 'https://www.tradingview.com/chart/?symbol=AA'
+        assert client.post('/api/open-url', json={'url': good}).get_json()['success']
+        for bad in ('https://evil.example/', 'file:///etc/passwd',
+                    'https://www.tradingview.com.evil.example/', 'javascript:alert(1)'):
+            assert client.post('/api/open-url', json={'url': bad}).status_code == 400
+        assert opened == [good]
+
+    def test_report_saves_note_and_logs(self, tmp_path, monkeypatch):
+        from datetime import datetime
+        monkeypatch.setattr(web, 'APP_DIR', str(tmp_path))
+        monkeypatch.setattr(web, 'build_diagnostics', lambda: {'ok': True})
+        monkeypatch.setattr(web, 'write_health_file', lambda: None)
+        log_dir = tmp_path / 'log' / datetime.now().strftime('%Y-%m-%d')
+        log_dir.mkdir(parents=True)
+        (log_dir / 'ttc_positions_app.log').write_text('log line')
+        client = web.app.test_client()
+        assert client.post('/api/report', json={'note': '  '}).status_code == 400
+        result = client.post('/api/report', json={'note': 'NVDA looks wrong',
+                                                  'ui_state': {'tab': 'x'}}).get_json()
+        assert result['success']
+        files = sorted(os.listdir(result['path']))
+        assert files == ['diagnostics.json', 'note.txt', 'ttc_positions_app.log', 'ui_state.json']
+        with open(os.path.join(result['path'], 'note.txt')) as f:
+            assert 'NVDA looks wrong' in f.read()
+
+    def test_whats_new_is_shown_once(self):
+        web.state.whats_new = {'version': '2.8.0', 'releases': [{'version': '2.8.0', 'notes': ['x']}]}
+        client = web.app.test_client()
+        assert client.get('/api/whats-new').get_json()['version'] == '2.8.0'
+        assert client.get('/api/whats-new').get_json() == {}
+
+    def test_whats_new_notes_between_versions(self):
+        from ttc_app import app_update
+        from ttc_app.whats_new import notes_between
+        assert [n['version'] for n in notes_between('2.7.0', '2.8.0', app_update.parse_version)] == ['2.8.0']
+        assert notes_between('2.8.0', '2.8.0', app_update.parse_version) == []
+
+
+class TestAutoUpdate:
+    INFO = {'available': True, 'latest_version': '9.9.9',
+            'asset_name': web.app_update.STABLE_WINDOWS_ASSET,
+            'download_url': 'https://x/a.exe', 'checksums_url': 'https://x/SHA256SUMS.txt'}
+
+    def prepare(self, monkeypatch, settings, frozen_windows=True, fetched='C:/tmp/a.exe'):
+        calls = {'installed': [], 'offered': [], 'fetched': 0}
+        web.state.db = FakeDB()
+        web.state.db.get_setting = lambda key, default=None: settings.get(key, default)
+        web.state.db.set_setting = settings.__setitem__
+        web.state.flex_import['running'] = False
+
+        def fetch(info, ua):
+            calls['fetched'] += 1
+            return fetched
+
+        monkeypatch.setattr(web.app_update, 'check_for_updates', lambda v, ua: dict(self.INFO))
+        monkeypatch.setattr(web.app_update, 'fetch_verified_update', fetch)
+        monkeypatch.setattr(web.app_update, 'install_update',
+                            lambda path, cleanup: calls['installed'].append(path))
+        monkeypatch.setattr(web, 'can_self_update', lambda: frozen_windows)
+        monkeypatch.setattr(web, 'show_update_dialog', calls['offered'].append)
+        monkeypatch.setattr(web, 'show_startup_toast', lambda *a, **k: None)
+        monkeypatch.setattr(web.time, 'sleep', lambda s: None)
+        return calls
+
+    def test_installs_without_asking_and_records_the_attempt(self, monkeypatch):
+        settings = {}
+        calls = self.prepare(monkeypatch, settings)
+        web.check_and_apply_update(at_startup=True)
+        assert calls['installed'] == ['C:/tmp/a.exe']
+        assert settings['auto_update_attempt']['version'] == '9.9.9'
+
+    def test_second_try_same_day_falls_back_to_the_banner(self, monkeypatch):
+        settings = {}
+        calls = self.prepare(monkeypatch, settings)
+        web.check_and_apply_update()
+        web.check_and_apply_update()
+        assert len(calls['installed']) == 1 and calls['fetched'] == 1
+        assert len(calls['offered']) == 2   # once after each non-exiting path
+
+    def test_switched_off_or_not_packaged_only_offers(self, monkeypatch):
+        for settings, frozen in (({'auto_update': False}, True), ({}, False)):
+            calls = self.prepare(monkeypatch, settings, frozen_windows=frozen)
+            assert web.check_and_apply_update() == 'offered'
+            assert calls['installed'] == [] and calls['fetched'] == 0 and len(calls['offered']) == 1
+
+    def test_failed_verification_never_installs(self, monkeypatch):
+        calls = self.prepare(monkeypatch, {}, fetched=None)
+        assert web.check_and_apply_update() == 'offered'
+        assert calls['installed'] == []
+
+
+class TestHealthFile:
+    def test_health_has_status_but_no_secrets(self, tmp_path, monkeypatch):
+        import json
+        from ttc_app.db import Database
+        monkeypatch.setattr(web, 'APP_DIR', str(tmp_path))
+        db = Database(path=str(tmp_path / 'h.db'))
+        try:
+            db.set_setting('flex_token', 'SECRET-TOKEN-123456')
+            web.state.db = db
+            web.state.ibkr = None
+            path = web.write_health_file()
+            with open(path) as f:
+                text = f.read()
+            health = json.loads(text)
+            assert health['app_version'] == web.APP_VERSION
+            assert health['updates']['auto_update'] is True
+            assert 'SECRET-TOKEN-123456' not in text
+        finally:
+            db._conn.close()
+            web.state.db = None

@@ -1,11 +1,15 @@
 # External price sources and symbol helpers.
 # Fallback chain (after IBKR): Yahoo Finance -> Cboe delayed quotes -> disk cache.
 
+import http.cookiejar
 import json
 import logging
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
+
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -149,3 +153,61 @@ def fetch_cboe_prices(symbols, user_agent=USER_AGENT):
         logger.info(f'Cboe fallback: got prices for {len(results)}/{len(valid_symbols)} symbols')
 
     return results
+
+
+_BROWSER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+               '(KHTML, like Gecko) Chrome/126.0 Safari/537.36')
+
+
+def parse_yahoo_earnings(payload):
+    """{symbol: {'date': 'YYYY-MM-DD', 'estimate': bool}} from a Yahoo v7
+    quote response. `estimate` means the company hasn't confirmed the date."""
+    results = {}
+    for quote in (payload.get('quoteResponse') or {}).get('result') or []:
+        ts = quote.get('earningsTimestampStart') or quote.get('earningsTimestamp')
+        symbol = quote.get('symbol')
+        if not ts or not symbol:
+            continue
+        # Yahoo stamps the date in exchange-local time; its own offset field
+        # avoids needing a timezone database here.
+        offset = timedelta(milliseconds=quote.get('gmtOffSetMilliseconds') or -18000000)
+        day = (datetime.fromtimestamp(ts, timezone.utc) + offset).date()
+        results[symbol] = {'date': day.isoformat(),
+                           'estimate': bool(quote.get('isEarningsDateEstimate', True))}
+    return results
+
+
+def fetch_yahoo_earnings(symbols):
+    """Next earnings date per symbol from Yahoo, in one batched request.
+
+    Off-piste: there is no free keyless earnings API. Yahoo's v7 quote
+    endpoint has the date but rejects requests without a session "crumb", so
+    this does what the browser does -- pick up a cookie from fc.yahoo.com
+    (which answers 404 but still sets it), trade it for a crumb, then ask.
+    It also wants a browser User-Agent. Returns {} on any failure: a missing
+    earnings date must never break a refresh."""
+    symbols = [s for s in symbols if not is_cusip(s)]
+    if not symbols:
+        return {}
+    try:
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+            urllib.request.HTTPSHandler(context=_SSL_CONTEXT))
+        opener.addheaders = [('User-Agent', _BROWSER_UA)]
+        try:
+            opener.open('https://fc.yahoo.com', timeout=8).close()
+        except urllib.error.HTTPError:
+            pass  # expected 404; the cookie is set anyway
+        with opener.open('https://query1.finance.yahoo.com/v1/test/getcrumb', timeout=8) as r:
+            crumb = r.read().decode('utf-8').strip()
+        url = ('https://query1.finance.yahoo.com/v7/finance/quote?'
+               + urllib.parse.urlencode({
+                   'symbols': ','.join(symbols), 'crumb': crumb,
+                   'fields': 'earningsTimestamp,earningsTimestampStart,isEarningsDateEstimate'}))
+        with opener.open(url, timeout=10) as r:
+            results = parse_yahoo_earnings(json.loads(r.read().decode('utf-8')))
+        logger.info(f'Earnings dates: got {len(results)}/{len(symbols)} symbols from Yahoo')
+        return results
+    except Exception as e:
+        logger.warning(f'Could not fetch earnings dates: {e}')
+        return {}
