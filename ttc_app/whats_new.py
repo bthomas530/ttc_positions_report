@@ -3,6 +3,9 @@
 # Add an entry here for every release that changes something he would notice.
 
 WHATS_NEW = {
+    '2.8.1': [
+        'The Positions export now includes your option positions, one row per contract, below the stock rows in the same file.',
+    ],
     '2.8.0': [
         'Export now really saves a file. It goes to your Downloads folder and the folder opens to show it. Tranches and Income have their own Export buttons too.',
         'Morning Brief at the top of Positions: what expires this week, what is at risk, ex-dividend and earnings dates coming up, premium against your goals, and what changed since the last session.',

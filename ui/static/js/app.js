@@ -996,6 +996,15 @@ function exportToCSV() {
             return typeof val === "number" ? val.toFixed(2) : val;
         }));
     });
+    // Option positions go below the stock rows, as their own block.
+    rows.push([]);
+    if (!cachedData.portfolio || !cachedData.portfolio.has_options_data) {
+        rows.push(["Option positions only come from IBKR, which was not connected when this was exported."]);
+    } else if (Object.keys(optionsBySymbol).length === 0) {
+        rows.push(["No option positions."]);
+    } else {
+        optionCsvRows(optionsBySymbol).forEach(r => rows.push(r));
+    }
     saveCsv("positions", rows);
 }
 
@@ -1441,6 +1450,44 @@ function greeksNote(o) {
         (IV_SOURCE_NOTES[o.iv_source] || "at expiry — delta is just in/out of the money") + "). Close enough to judge risk; not IBKR's number.";
 }
 
+// The option sub-table's columns, in order: header label, help key, and the
+// plain value the CSV export writes. The on-screen cells are built by hand in
+// buildOptionDetailRow, so its <td> order has to change with this list.
+const optNum = (v, digits, suffix) => (v === null || v === undefined) ? "" : Number(v).toFixed(digits) + (suffix || "");
+const OPTION_COLS = [
+    { label: "Contract", help: "opt.contract", csv: o => (o.right === "P" ? "PUT" : "CALL") },
+    { label: "Pos", help: "opt.pos", csv: o => o.position },
+    { label: "Strike", help: "opt.strike", csv: o => optNum(o.strike, 2) },
+    { label: "Expiry", help: "opt.expiry", csv: o => o.expiry },
+    { label: "DTE", help: "opt.dte", csv: o => o.dte },
+    { label: "Delta", help: "opt.delta", csv: o => optNum(o.delta, 2) },
+    { label: "Theta", help: "opt.theta", csv: o => optNum(o.theta, 2) },
+    { label: "IV", help: "opt.iv", csv: o => (o.iv ? optNum(o.iv * 100, 0, "%") : "") },
+    { label: "Entry", help: "opt.entry", csv: o => optNum(o.entry_price, 2) },
+    { label: "Mark", help: "opt.mark", csv: o => optNum(o.mark, 2) },
+    { label: "Prem. Left", help: "opt.prem_left", csv: o => optNum(o.premium_remaining_pct, 0, "%") },
+    { label: "P&L", help: "opt.pl", csv: o => optNum(o.unrealized_pl, 2) },
+    { label: "Yield", help: "opt.yield", csv: o => optNum(o.yield_ann, 1, "%") },
+    { label: "Yield Left", help: "opt.yield_left", csv: o => optNum(o.yield_left_ann, 1, "%") },
+];
+
+// One CSV row per contract. Notes carries what the screen marks with a *
+// (a number that is not IBKR's live one), so the file can't be misread.
+function optionCsvRows(bySymbol) {
+    const rows = [["Underlying"].concat(OPTION_COLS.map(c => c.label), ["Notes"])];
+    Object.keys(bySymbol).sort().forEach(symbol => bySymbol[symbol].forEach(o => {
+        const notes = [];
+        if (o.greeks_source === "calc") notes.push("Delta/Theta/IV calculated by the app, not IBKR's");
+        if (o.mark === null || o.mark === undefined) notes.push("No quote from IBKR");
+        else if (MARK_SOURCE_NOTES[o.mark_source]) notes.push("Mark: " + MARK_SOURCE_NOTES[o.mark_source]);
+        if (o.yield_ann !== null && o.yield_ann !== undefined && o.open_date_source === "first_seen") {
+            notes.push("Yield uses " + o.open_date + " (when the app first saw it) as the open date");
+        }
+        rows.push([symbol].concat(OPTION_COLS.map(c => c.csv(o)), [notes.join("; ")]));
+    }));
+    return rows;
+}
+
 function buildOptionDetailRow(symbol, opts, colspan) {
     const tr = document.createElement("tr");
     tr.className = "option-detail";
@@ -1449,13 +1496,7 @@ function buildOptionDetailRow(symbol, opts, colspan) {
     td.colSpan = colspan;
 
     let html = '<table class="option-subtable"><thead><tr>' +
-        helpTh("Contract", "opt.contract") + helpTh("Pos", "opt.pos") +
-        helpTh("Strike", "opt.strike") + helpTh("Expiry", "opt.expiry") +
-        helpTh("DTE", "opt.dte") + helpTh("Delta", "opt.delta") +
-        helpTh("Theta", "opt.theta") + helpTh("IV", "opt.iv") +
-        helpTh("Entry", "opt.entry") + helpTh("Mark", "opt.mark") +
-        helpTh("Prem. Left", "opt.prem_left") + helpTh("P&L", "opt.pl") +
-        helpTh("Yield", "opt.yield") + helpTh("Yield Left", "opt.yield_left") +
+        OPTION_COLS.map(c => helpTh(c.label, c.help)).join("") +
         '<th></th></tr></thead><tbody>';
     opts.forEach(o => {
         const short = (o.position || 0) < 0;
